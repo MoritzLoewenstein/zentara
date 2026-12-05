@@ -27,7 +27,7 @@ jobs:
 
       - name: Build and smoke-test production image
         run: |
-          docker build --build-arg NODE_VERSION="$(node -p 'require("./package.json").engines.node')" --tag app:ci .
+          docker build --tag app:ci .
           docker run --detach --name app-ci --publish 3000:3000 app:ci
           trap 'docker logs app-ci; docker rm --force app-ci' EXIT
           for attempt in {1..30}; do

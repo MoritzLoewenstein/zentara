@@ -60,12 +60,7 @@ pnpm start:prod
 # Listening on http://0.0.0.0:3000
 ```
 
-When building the Docker image from source, export the version from the same manifest:
-
-```bash
-export NODE_VERSION="$(node -p 'require("./package.json").engines.node')"
-docker compose build
-```
+For a source Docker build, run `docker compose build`. The base images are pinned in `Dockerfile`; keep their Node version in sync with `package.json`.
 
 TypeScript stays on stable 6.x: TypeScript 7 is outside the supported peer ranges of
 `svelte-check` and `typescript-eslint`. Prisma stays on stable 7.x because the registry's
