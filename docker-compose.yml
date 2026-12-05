@@ -6,7 +6,6 @@ services:
       context: .
       dockerfile: 'Dockerfile'
       args:
-        NODE_VERSION: ${NODE_VERSION:-}
         ORIGIN: ${ORIGIN}
         PUBLIC_APP_NAMESPACE: ${PUBLIC_APP_NAMESPACE:-zentara}
     image: ghcr.io/moritzloewenstein/zentara:latest
