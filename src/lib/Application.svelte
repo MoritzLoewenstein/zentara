@@ -26,8 +26,10 @@
 			type="button"
 			title="edit application '{name}'"
 			class="btn-small btn-secondary edit"
-			onclick={editApplication}><EditIcon /></button
+			onclick={editApplication}
 		>
+			<EditIcon />
+		</button>
 	</div>
 {:else}
 	<!-- eslint-disable-next-line svelte/no-navigation-without-resolve is absolute link -->

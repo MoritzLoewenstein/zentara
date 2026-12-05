@@ -41,8 +41,10 @@
 				type="button"
 				title="delete application group '{titleValue}'"
 				class="btn-small btn-danger delete"
-				onclick={deleteBookmarkGroup}><DeleteIcon /></button
+				onclick={deleteBookmarkGroup}
 			>
+				<DeleteIcon />
+			</button>
 		</div>
 	{:else}
 		<h3 class="group-title">{title}</h3>

@@ -1,12 +1,12 @@
 import { z } from 'zod';
 import { command } from '$app/server';
-import polarflow from '$lib/server/polarflow';
-import strava from '$lib/server/strava';
-import { getRequestEvent, query } from '$app/server';
+import polarflow from '#lib/server/polarflow.ts';
+import strava from '#lib/server/strava.ts';
+import { getRequestEvent } from '$app/server';
 import { error } from '@sveltejs/kit';
-import HttpStatusCode from '$lib/shared/HttpStatusCode';
-import { getSessionUserInfo, updateSession } from '$lib/server/session';
-import { getUnauthorizedData } from '$lib/server/unauthorized';
+import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
+import { getSessionUserInfo, updateSession } from '#lib/server/session.ts';
+import { getUnauthorizedData } from '#lib/server/unauthorized.ts';
 
 export const disconnectProvider = command(z.literal(['polarflow', 'strava']), async (provider) => {
 	const user = await getUser();
@@ -21,7 +21,7 @@ export const disconnectProvider = command(z.literal(['polarflow', 'strava']), as
 	}
 });
 
-const getUser = query(async () => {
+async function getUser() {
 	const { cookies, url } = getRequestEvent();
 	const session_id = cookies.get('session_id');
 	if (!session_id) {
@@ -37,4 +37,4 @@ const getUser = query(async () => {
 	await updateSession(session_id);
 
 	return user;
-});
+}

@@ -4,7 +4,7 @@ import {
 	getSessionUserInfo,
 	updateSession,
 	SESSION_MAX_AGE
-} from '$lib/server/session';
+} from '#lib/server/session.ts';
 import {
 	isFirstUser,
 	loginUser,
@@ -12,19 +12,19 @@ import {
 	updateUserPassword,
 	getUser,
 	createUser
-} from '$lib/server/user';
+} from '#lib/server/user.ts';
 import {
 	useRecoveryCode,
 	getRecoveryCodeCount,
 	createRecoveryCodes
-} from '$lib/server/user_recovery';
-import { getUserInvites, createInvite, verifyInvite } from '$lib/server/user_invite';
-import { getDashboard } from '$lib/server/dashboard';
+} from '#lib/server/user_recovery.ts';
+import { getUserInvites, createInvite, verifyInvite } from '#lib/server/user_invite.ts';
+import { getDashboard } from '#lib/server/dashboard.ts';
 import type { Actions } from './$types';
-import HttpStatusCode from '$lib/shared/HttpStatusCode';
-import { getOauthConnections } from '$lib/server/oauth_connection';
-import { db } from '$lib/server/db';
-import { getUnauthorizedData } from '$lib/server/unauthorized';
+import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
+import { getOauthConnections } from '#lib/server/oauth_connection.ts';
+import { db } from '#lib/server/db.ts';
+import { getUnauthorizedData } from '#lib/server/unauthorized.ts';
 
 export const load: ServerLoad = async ({ cookies, url }) => {
 	const firstUser = await isFirstUser();

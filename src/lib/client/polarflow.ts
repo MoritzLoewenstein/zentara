@@ -1,4 +1,4 @@
-import type { OauthProfileBasic, PolarFlowProfile } from '$lib/shared/types';
+import type { OauthProfileBasic, PolarFlowProfile } from '#lib/shared/types.ts';
 
 class PolarFlow {
 	profileToBasic(profile: PolarFlowProfile): OauthProfileBasic {

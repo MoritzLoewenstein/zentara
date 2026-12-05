@@ -8,8 +8,15 @@ fi
 "$VOLTA_HOME/bin/volta" setup
 export PATH="$VOLTA_HOME/bin:$PATH"
 
+node_version="$(node -p 'require("./package.json").engines.node')"
+pnpm_version="$(node -p 'require("./package.json").devEngines.packageManager.version')"
+volta install "node@$node_version"
+if [[ "$(pnpm --version 2>/dev/null || true)" != "$pnpm_version" ]]; then
+  (cd "$HOME" && npm install --global "pnpm@$pnpm_version")
+fi
+
 [[ -f .env ]] || cp -- .env.example .env
-echo 'Installing npm dependencies'
-time npm ci
+echo 'Installing pnpm dependencies'
+time pnpm install --frozen-lockfile
 echo 'Generating the Prisma client'
-time npm run prisma:generate
+time pnpm prisma:generate

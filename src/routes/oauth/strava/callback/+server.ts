@@ -1,9 +1,9 @@
 import { redirect, error } from '@sveltejs/kit';
-import { getSessionUserInfo } from '$lib/server/session';
-import { verifyOauthState } from '$lib/server/oauth_connection';
-import strava from '$lib/server/strava';
+import { getSessionUserInfo } from '#lib/server/session.ts';
+import { verifyOauthState } from '#lib/server/oauth_connection.ts';
+import strava from '#lib/server/strava.ts';
 import type { RequestHandler } from './$types';
-import HttpStatusCode from '$lib/shared/HttpStatusCode';
+import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
 
 export const GET: RequestHandler = async ({ url, cookies }) => {
 	const session_id = cookies.get('session_id');

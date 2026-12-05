@@ -3,7 +3,7 @@
 	import RefreshIcon from './icons/RefreshIcon.svelte';
 	import SaveIcon from './icons/SaveIcon.svelte';
 	import { enhance } from '$app/forms';
-	import { PUBLIC_APP_NAMESPACE } from '$env/static/public';
+	import { PUBLIC_APP_NAMESPACE } from '$app/env/public';
 	import { page } from '$app/state';
 	import HttpStatusCode from './shared/HttpStatusCode';
 
@@ -16,7 +16,11 @@
 		Recovery codes are used to recovery your account in case you lose your access. Save these codes
 		in a safe place.<br />Each code can only be used once.
 	</p>
-	<p>You have {recovery_code_count} account recovery codes left.</p>
+
+	<p>
+		You have {recovery_code_count} account recovery codes left.
+	</p>
+
 	{#if with_creation && (page.form === null || (page.status !== HttpStatusCode.OK && page.form.code === 'recovery_codes_validation'))}
 		<form action="?/recovery_codes" method="post" use:enhance>
 			{#if page.status != HttpStatusCode.OK}
@@ -45,7 +49,8 @@
 				title="copy recovery codes"
 				class="recover-code-copy"
 				onclick={() => navigator.clipboard.writeText(recovery_codes.join('\n'))}
-				><CopyIcon />
+			>
+				<CopyIcon />
 			</button>
 			<button
 				title="download recovery codes"

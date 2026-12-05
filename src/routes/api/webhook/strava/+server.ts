@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types';
 import { json } from '@sveltejs/kit';
-import strava from '$lib/server/strava';
+import strava from '#lib/server/strava.ts';
 
 // Strava subscription validation: callback receives `hub.mode`, `hub.challenge`
 // and `hub.verify_token` in the query string and must echo the challenge.

@@ -4,6 +4,11 @@ README.md
 .prettierignore
 eslint.config.js
 .env.local
+.env
+.env.*
+.git
+.amp
+.agents
 Dockerfile
 node_modules
 build

@@ -1,4 +1,4 @@
-import { env } from '$env/dynamic/private';
+import { ORIGIN, POLARFLOW_CLIENT_ID, POLARFLOW_CLIENT_SECRET } from '$app/env/private';
 import { token } from './util/token';
 import {
 	setOauthState,
@@ -8,12 +8,12 @@ import {
 	updateOauthAccountInfo,
 	getRefreshToken
 } from './oauth_connection';
-import HttpStatusCode from '$lib/shared/HttpStatusCode';
-import { dev } from '$app/environment';
+import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
+import { dev } from '$app/env';
 import type { JsonObject } from '@prisma/client/runtime/client';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import option from './option';
-import type { PolarFlowProfile } from '$lib/shared/types';
+import type { PolarFlowProfile } from '#lib/shared/types.ts';
 import type { RouteId } from '$app/types';
 
 const POLARFLOW_WEBHOOK_SECRET_KEY = 'polarflow.webhook.signature_secret';
@@ -27,18 +27,17 @@ class PolarFlow {
 		if (dev) {
 			return `https://redir.monilo.org/http://localhost:5173${route}`;
 		}
-		return env.ORIGIN + route;
+		return ORIGIN + route;
 	}
 
 	#getWebhookCallbackUrl(): string {
 		const route: RouteId = '/api/webhook/polarflow';
-		return env.ORIGIN + route;
+		return ORIGIN + route;
 	}
 
 	#getBasicAuthHeader(): string {
 		return (
-			'Basic ' +
-			Buffer.from(`${env.POLARFLOW_CLIENT_ID}:${env.POLARFLOW_CLIENT_SECRET}`).toString('base64')
+			'Basic ' + Buffer.from(`${POLARFLOW_CLIENT_ID}:${POLARFLOW_CLIENT_SECRET}`).toString('base64')
 		);
 	}
 
@@ -52,7 +51,7 @@ class PolarFlow {
 		// https://www.polar.com/polar-api-v4/#scopes
 		const SCOPES = ['profile:read', 'training_sessions:read'];
 		url.searchParams.append('scope', SCOPES.join(' '));
-		url.searchParams.append('client_id', env.POLARFLOW_CLIENT_ID as string);
+		url.searchParams.append('client_id', POLARFLOW_CLIENT_ID as string);
 		url.searchParams.append('redirect_uri', this.#getRedirectUrl());
 		const state = token();
 		url.searchParams.append('state', state);
@@ -65,9 +64,11 @@ class PolarFlow {
 		searchParams.append('grant_type', 'authorization_code');
 		searchParams.append('code', oauth_code);
 		searchParams.append('redirect_uri', this.#getRedirectUrl());
+
 		const polarClientAuth = Buffer.from(
-			`${env.POLARFLOW_CLIENT_ID}:${env.POLARFLOW_CLIENT_SECRET}`
+			`${POLARFLOW_CLIENT_ID}:${POLARFLOW_CLIENT_SECRET}`
 		).toString('base64');
+
 		const res = await fetch('https://auth.polar.com/oauth/token', {
 			method: 'POST',
 			headers: {
@@ -117,9 +118,11 @@ class PolarFlow {
 		const searchParams = new URLSearchParams();
 		searchParams.append('grant_type', 'refresh_token');
 		searchParams.append('refresh_token', refresh_token);
+
 		const polarClientAuth = Buffer.from(
-			`${env.POLARFLOW_CLIENT_ID}:${env.POLARFLOW_CLIENT_SECRET}`
+			`${POLARFLOW_CLIENT_ID}:${POLARFLOW_CLIENT_SECRET}`
 		).toString('base64');
+
 		const res = await fetch('https://auth.polar.com/oauth/token', {
 			method: 'POST',
 			headers: {
@@ -207,7 +210,7 @@ class PolarFlow {
 			console.info('polarflow: skipping webhook registration in dev');
 			return;
 		}
-		if (!env.POLARFLOW_CLIENT_ID || !env.POLARFLOW_CLIENT_SECRET || !env.ORIGIN) {
+		if (!POLARFLOW_CLIENT_ID || !POLARFLOW_CLIENT_SECRET || !ORIGIN) {
 			console.warn('polarflow: missing env, skipping webhook registration');
 			return;
 		}
@@ -226,7 +229,6 @@ class PolarFlow {
 				const webhooks: Array<{ id: string; url: string }> = Array.isArray(body?.data)
 					? body.data
 					: [];
-
 				const haveSecret = (await option.get(POLARFLOW_WEBHOOK_SECRET_KEY)) !== null;
 				const exactMatch = webhooks.find((w) => w.url === callback_url);
 				if (exactMatch && haveSecret) {

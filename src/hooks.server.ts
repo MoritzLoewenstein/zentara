@@ -1,7 +1,7 @@
-import { db } from '$lib/server/db';
-import strava from '$lib/server/strava';
-import polarflow from '$lib/server/polarflow';
-import type { HandleServerError, ServerInit } from '@sveltejs/kit';
+import type { HandleServerError, ServerInit } from '@sveltejs/kit/hooks';
+import { db } from '#lib/server/db.ts';
+import strava from '#lib/server/strava.ts';
+import polarflow from '#lib/server/polarflow.ts';
 
 export const init: ServerInit = async () => {
 	db.init();
@@ -13,9 +13,6 @@ export const init: ServerInit = async () => {
 	}, 10);
 };
 
-export const handleError: HandleServerError = async ({ error, message }) => {
-	console.error(error);
-	return {
-		message
-	};
+export const handleError: HandleServerError = ({ error, kind }) => {
+	if (kind === 'unknown') console.error(error);
 };

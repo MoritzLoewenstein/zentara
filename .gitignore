@@ -31,3 +31,4 @@ data/*
 !data/.gitkeep
 
 .amp/portals/*
+.amp/in/

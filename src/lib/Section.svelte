@@ -15,15 +15,19 @@
 					type="button"
 					title="add bookmark group"
 					class="btn-secondary"
-					onclick={() => dashboard_content.addBookmarkGroup()}><AddIcon /></button
+					onclick={() => dashboard_content.addBookmarkGroup()}
 				>
+					<AddIcon />
+				</button>
 			{:else if type === 'applications'}
 				<button
 					type="button"
 					title="add application group"
 					class="btn-secondary"
-					onclick={() => dashboard_content.addApplicationGroup()}><AddIcon /></button
+					onclick={() => dashboard_content.addApplicationGroup()}
 				>
+					<AddIcon />
+				</button>
 			{/if}
 		</div>
 	{:else}

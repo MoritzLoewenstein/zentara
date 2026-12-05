@@ -36,12 +36,12 @@
 			<CloseIcon />
 		</button>
 		<h1>settings</h1>
-		<label
-			>email (readonly)
+		<label>
+			email (readonly)
 			<input type="text" readonly value={page.data.user.email} disabled />
 		</label>
-		<label
-			>role (readonly)
+		<label>
+			role (readonly)
 			<input type="text" readonly value={page.data.user.is_admin ? 'admin' : 'user'} disabled />
 		</label>
 		<AccountConnections />

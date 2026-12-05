@@ -1,5 +1,5 @@
 import type { RequestHandler } from './$types';
-import polarflow from '$lib/server/polarflow';
+import polarflow from '#lib/server/polarflow.ts';
 
 // Polar AccessLink webhook delivery.
 // PING is sent at registration / activation and must respond 200.

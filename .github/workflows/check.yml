@@ -3,42 +3,39 @@ on:
 
 jobs:
   pull_request:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    env:
+      DATABASE_URL: file:./data/db.sqlite
+      PUBLIC_APP_NAMESPACE: zentara
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: volta-cli/action@v5.0.0
-
-      - name: Cache dependencies
-        id: cache-dependencies
-        uses: actions/cache@v6.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          path: ~/.npm
-          key: npm-${{ hashFiles('package-lock.json') }}
-          restore-keys: npm-
+          node-version-file: package.json
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install pinned pnpm
+        working-directory: ${{ runner.temp }}
+        run: npm install --global "pnpm@$(node -p "require('$GITHUB_WORKSPACE/package.json').devEngines.packageManager.version")"
 
-      - name: npm run prisma:generate
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm prisma:generate
+      - run: pnpm check
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build
+
+      - name: Build and smoke-test production image
         run: |
-          echo "${{ vars.ENV_FILE }}" > .env
-          npm run prisma:generate
-          rm -rf .env
-
-      - name: npm run check
-        run: |
-          echo "${{ vars.ENV_FILE }}" > .env
-          npm run check
-          rm -rf .env
-
-      - name: Run lint
-        run: npm run lint
-
-      #- name: Run integration tests
-      #  run: |
-      #    npx playwright install
-      #    npm run test:integration
-
-      #- name: Run unit tests
-      #  run: npm run test:unit
+          docker build --build-arg NODE_VERSION="$(node -p 'require("./package.json").engines.node')" --tag app:ci .
+          docker run --detach --name app-ci --publish 3000:3000 app:ci
+          trap 'docker logs app-ci; docker rm --force app-ci' EXIT
+          for attempt in {1..30}; do
+            status=$(curl --silent --output /tmp/app.html --write-out '%{http_code}' http://localhost:3000/ || true)
+            if [[ "$status" == 401 ]] && grep --quiet '?/register' /tmp/app.html; then
+              echo 'Production migrations and first-user registration page passed'
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1

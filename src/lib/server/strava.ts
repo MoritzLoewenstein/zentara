@@ -1,4 +1,4 @@
-import { env } from '$env/dynamic/private';
+import { ORIGIN, STRAVA_CLIENT_ID, STRAVA_CLIENT_SECRET } from '$app/env/private';
 import { token } from './util/token';
 import {
 	setOauthState,
@@ -8,8 +8,8 @@ import {
 	updateOauthAccountInfo,
 	getRefreshToken
 } from './oauth_connection';
-import HttpStatusCode from '$lib/shared/HttpStatusCode';
-import { dev } from '$app/environment';
+import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
+import { dev } from '$app/env';
 import type { JsonObject } from '@prisma/client/runtime/client';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import option from './option';
@@ -23,7 +23,7 @@ class Strava {
 
 	#getRedirectUrl() {
 		const route: RouteId = '/oauth/strava/callback';
-		const host = dev ? 'http://localhost:5173' : env.ORIGIN;
+		const host = dev ? 'http://localhost:5173' : ORIGIN;
 		return host + route;
 	}
 
@@ -32,7 +32,7 @@ class Strava {
 			return 'https://hooks.monilo.org/hook/01KRVSRT0A6VTXKBN3DYVQEKMB';
 		}
 		const route: RouteId = '/api/webhook/strava';
-		return env.ORIGIN + route;
+		return ORIGIN + route;
 	}
 
 	async init(): Promise<void> {
@@ -45,7 +45,7 @@ class Strava {
 		// https://developers.strava.com/docs/authentication/#detailsaboutrequestingaccess
 		const SCOPES = ['read', 'activity:read_all', 'profile:read_all'];
 		url.searchParams.append('scope', SCOPES.join(','));
-		url.searchParams.append('client_id', env.STRAVA_CLIENT_ID);
+		url.searchParams.append('client_id', STRAVA_CLIENT_ID);
 		url.searchParams.append('redirect_uri', this.#getRedirectUrl());
 		const state = token();
 		url.searchParams.append('state', state);
@@ -55,8 +55,8 @@ class Strava {
 
 	async receiveAccessToken(user_id: string, oauth_code: string): Promise<boolean> {
 		const searchParams = new URLSearchParams();
-		searchParams.append('client_id', env.STRAVA_CLIENT_ID);
-		searchParams.append('client_secret', env.STRAVA_CLIENT_SECRET);
+		searchParams.append('client_id', STRAVA_CLIENT_ID);
+		searchParams.append('client_secret', STRAVA_CLIENT_SECRET);
 		searchParams.append('grant_type', 'authorization_code');
 		searchParams.append('code', oauth_code);
 		const res = await fetch('https://www.strava.com/oauth/token', {
@@ -106,8 +106,8 @@ class Strava {
 			return null;
 		}
 		const searchParams = new URLSearchParams();
-		searchParams.append('client_id', env.STRAVA_CLIENT_ID);
-		searchParams.append('client_secret', env.STRAVA_CLIENT_SECRET);
+		searchParams.append('client_id', STRAVA_CLIENT_ID);
+		searchParams.append('client_secret', STRAVA_CLIENT_SECRET);
 		searchParams.append('grant_type', 'refresh_token');
 		searchParams.append('refresh_token', refresh_token);
 		const res = await fetch('https://www.strava.com/oauth/token', {
@@ -192,7 +192,7 @@ class Strava {
 			console.info('strava: skipping webhook registration in dev');
 			return;
 		}
-		if (!env.STRAVA_CLIENT_ID || !env.STRAVA_CLIENT_SECRET || !env.ORIGIN) {
+		if (!STRAVA_CLIENT_ID || !STRAVA_CLIENT_SECRET || !ORIGIN) {
 			console.warn('strava: missing env, skipping webhook registration');
 			return;
 		}
@@ -200,8 +200,8 @@ class Strava {
 		const callback_url = this.#getWebhookCallbackUrl();
 		try {
 			const listUrl = new URL('https://www.strava.com/api/v3/push_subscriptions');
-			listUrl.searchParams.append('client_id', env.STRAVA_CLIENT_ID);
-			listUrl.searchParams.append('client_secret', env.STRAVA_CLIENT_SECRET);
+			listUrl.searchParams.append('client_id', STRAVA_CLIENT_ID);
+			listUrl.searchParams.append('client_secret', STRAVA_CLIENT_SECRET);
 			const listRes = await fetch(listUrl);
 			if (!listRes.ok) {
 				console.error(
@@ -221,16 +221,16 @@ class Strava {
 			// remove any stale subscriptions pointing somewhere else
 			for (const sub of subs) {
 				const delUrl = new URL(`https://www.strava.com/api/v3/push_subscriptions/${sub.id}`);
-				delUrl.searchParams.append('client_id', env.STRAVA_CLIENT_ID);
-				delUrl.searchParams.append('client_secret', env.STRAVA_CLIENT_SECRET);
+				delUrl.searchParams.append('client_id', STRAVA_CLIENT_ID);
+				delUrl.searchParams.append('client_secret', STRAVA_CLIENT_SECRET);
 				await fetch(delUrl, { method: 'DELETE' });
 			}
 
 			const verify_token = token();
 			await option.set(STRAVA_WEBHOOK_VERIFY_TOKEN_KEY, verify_token);
 			const createBody = new URLSearchParams();
-			createBody.append('client_id', env.STRAVA_CLIENT_ID);
-			createBody.append('client_secret', env.STRAVA_CLIENT_SECRET);
+			createBody.append('client_id', STRAVA_CLIENT_ID);
+			createBody.append('client_secret', STRAVA_CLIENT_SECRET);
 			createBody.append('callback_url', callback_url);
 			createBody.append('verify_token', verify_token);
 
@@ -287,7 +287,7 @@ class Strava {
 	 * The signing secret is the Strava client_secret (the only shared secret).
 	 */
 	verifyWebhookSignature(signatureHeader: string | null, rawBody: string): boolean {
-		if (!signatureHeader || !env.STRAVA_CLIENT_SECRET) {
+		if (!signatureHeader || !STRAVA_CLIENT_SECRET) {
 			return false;
 		}
 		const parts: Record<string, string> = {};
@@ -303,7 +303,8 @@ class Strava {
 		if (!Number.isFinite(tNum) || Math.abs(Date.now() / 1000 - tNum) > 300) {
 			return false;
 		}
-		const expected = createHmac('sha256', env.STRAVA_CLIENT_SECRET)
+
+		const expected = createHmac('sha256', STRAVA_CLIENT_SECRET)
 			.update(`${t}.${rawBody}`)
 			.digest('hex');
 		const a = Buffer.from(v1);

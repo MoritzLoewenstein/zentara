@@ -73,14 +73,13 @@
 			>
 				<SettingsIcon />
 			</button>
-			<a href={resolve('/logout')} title="logout" class="logout">
-				<LogoutIcon />
-			</a>
+			<a href={resolve('logout')} title="logout" class="logout"><LogoutIcon /></a>
 		{/if}
 	{/if}
 </div>
-<svelte:element this={page.status === 401 ? 'h2' : 'h1'} class="greeting">{greeting}</svelte:element
->
+<svelte:element this={page.status === 401 ? 'h2' : 'h1'} class="greeting">
+	{greeting}
+</svelte:element>
 
 <style>
 	hr {
