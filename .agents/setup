@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export VOLTA_HOME="${VOLTA_HOME:-$HOME/.volta}"
+if [[ ! -x "$VOLTA_HOME/bin/volta" ]]; then
+  curl --compressed -fsSL https://get.volta.sh | bash -s -- --version 2.0.2 --skip-setup
+fi
+"$VOLTA_HOME/bin/volta" setup
+export PATH="$VOLTA_HOME/bin:$PATH"
+
+[[ -f .env ]] || cp -- .env.example .env
+echo 'Installing npm dependencies'
+time npm ci
+echo 'Generating the Prisma client'
+time npm run prisma:generate

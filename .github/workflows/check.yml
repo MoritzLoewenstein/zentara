@@ -5,13 +5,13 @@ jobs:
   pull_request:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
 
-      - uses: volta-cli/action@v5
+      - uses: volta-cli/action@v5.0.0
 
       - name: Cache dependencies
         id: cache-dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@v6.1.0
         with:
           path: ~/.npm
           key: npm-${{ hashFiles('package-lock.json') }}
