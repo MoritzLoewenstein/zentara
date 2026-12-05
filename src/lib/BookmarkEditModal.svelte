@@ -81,14 +81,18 @@
 				type="button"
 				title="delete bookmark"
 				class="btn-danger delete"
-				onclick={deleteBookmark}><DeleteIcon /></button
+				onclick={deleteBookmark}
 			>
+				<DeleteIcon />
+			</button>
 			<button
 				type="button"
 				title="cancel bookmark edit"
 				class="btn-secondary cancel"
-				onclick={() => dashboard_view.set(DASHBOARD_VIEW.EDIT)}><CloseIcon /></button
+				onclick={() => dashboard_view.set(DASHBOARD_VIEW.EDIT)}
 			>
+				<CloseIcon />
+			</button>
 			<button type="button" title="save bookmark" onclick={saveBookmark}><SaveIcon /></button>
 		</div>
 	</div>

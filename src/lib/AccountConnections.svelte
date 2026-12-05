@@ -12,8 +12,8 @@
 	import { invalidateAll } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import InfoDismissible from './InfoDismissible.svelte';
-	import polarflow from '$lib/client/polarflow.js';
-	import strava from '$lib/client/strava.js';
+	import polarflow from '#lib/client/polarflow.js';
+	import strava from '#lib/client/strava.js';
 
 	let oauth_success = $state('');
 	onMount(() => {
@@ -38,7 +38,6 @@
 			(conn: { provider: OAuthProvider }) => conn.provider === 'polarflow'
 		)
 	);
-
 	let strava_connection = $derived(
 		page.data.oauth_connections.find(
 			(conn: { provider: OAuthProvider }) => conn.provider === 'strava'
@@ -80,15 +79,19 @@
 						console.error(error);
 						toast.add('Something went wrong!');
 					}
-				}}><CloseIcon /></button
+				}}
 			>
+				<CloseIcon />
+			</button>
 		</div>
 	{:else}
 		<a
 			aria-label="connect polarflow"
 			class="btn btn-secondary btn-icon"
-			href={resolve('/oauth/polarflow/authorize')}><ExternalLink /></a
+			href={resolve('oauth/polarflow/authorize')}
 		>
+			<ExternalLink />
+		</a>
 	{/if}
 	<img src={stravaLogo} alt="" />
 	{#if strava_connection}
@@ -107,15 +110,19 @@
 						console.error(error);
 						toast.add('Something went wrong!');
 					}
-				}}><CloseIcon /></button
+				}}
 			>
+				<CloseIcon />
+			</button>
 		</div>
 	{:else}
 		<a
 			aria-label="connect strava"
 			class="btn btn-secondary btn-icon"
-			href={resolve('/oauth/strava/authorize')}><ExternalLink /></a
+			href={resolve('oauth/strava/authorize')}
 		>
+			<ExternalLink />
+		</a>
 	{/if}
 </section>
 

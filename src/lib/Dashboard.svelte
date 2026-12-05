@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { browser } from '$app/environment';
-	import { dashboard_view, dashboard_content, EDIT_VIEWS } from '$lib/client/dashboard.svelte.js';
-	import ApplicationGroup from '$lib/ApplicationGroup.svelte';
-	import BookmarkGroup from '$lib/BookmarkGroup.svelte';
-	import Section from '$lib/Section.svelte';
+	import { browser } from '$app/env';
+	import { dashboard_view, dashboard_content, EDIT_VIEWS } from '#lib/client/dashboard.svelte.js';
+	import ApplicationGroup from '#lib/ApplicationGroup.svelte';
+	import BookmarkGroup from '#lib/BookmarkGroup.svelte';
+	import Section from '#lib/Section.svelte';
 
 	/**@typedef {import('../lib/server/dashboard').Dashboard} Dashboard */
 

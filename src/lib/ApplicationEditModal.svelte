@@ -121,8 +121,10 @@
 					onclick={() => {
 						iconValue = '';
 						iconInput.value = '';
-					}}><CloseIcon /></button
+					}}
 				>
+					<CloseIcon />
+				</button>
 			</div>
 		{/if}
 		<div class="buttons">
@@ -130,14 +132,18 @@
 				type="button"
 				title="delete application"
 				class="btn-danger delete"
-				onclick={deleteApplication}><DeleteIcon /></button
+				onclick={deleteApplication}
 			>
+				<DeleteIcon />
+			</button>
 			<button
 				type="button"
 				title="cancel application edit"
 				class="btn-secondary cancel"
-				onclick={() => dashboard_view.set(DASHBOARD_VIEW.EDIT)}><CloseIcon /></button
+				onclick={() => dashboard_view.set(DASHBOARD_VIEW.EDIT)}
 			>
+				<CloseIcon />
+			</button>
 			<button type="button" title="save application" onclick={saveApplication}><SaveIcon /></button>
 		</div>
 	</div>

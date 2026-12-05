@@ -48,14 +48,28 @@ docker compose up
 
 ### building and running with node
 
-Expected Node.js version is 22.
+Use the Node.js and pnpm versions declared in `package.json` (`engines.node` and
+`devEngines.packageManager.version`). `.agents/setup` installs them and the locked dependencies.
 
 ```bash
 export ORIGIN="https://zentara.example.org"
-npm run build
-node build/index.js
+pnpm install --frozen-lockfile
+pnpm prisma:generate
+pnpm build
+pnpm start:prod
 # Listening on http://0.0.0.0:3000
 ```
+
+When building the Docker image from source, export the version from the same manifest:
+
+```bash
+export NODE_VERSION="$(node -p 'require("./package.json").engines.node')"
+docker compose build
+```
+
+TypeScript stays on stable 6.x: TypeScript 7 is outside the supported peer ranges of
+`svelte-check` and `typescript-eslint`. Prisma stays on stable 7.x because the registry's
+`latest` tag currently points to an 8.x release candidate. No prerelease is required.
 
 ## security
 
@@ -69,7 +83,7 @@ When I went looking for a sleek server dashboard, missing login systems in other
 
 ## architecture
 
-Zentara is a SvelteKit application with an SQLite database (`/data` folder). On the client side every unauthenticated request (and the global error state) lands on `+error.svelte`, while the dashboard lives in `+page.svelte`. It uses form actions for more or less everything, which are defined in `+page.server.js`. The filenames in the `$lib/server` folder accurately describe what they do, most handle the logic of the sqlite table with the respective name.
+Zentara is a SvelteKit application with an SQLite database (`/data` folder). On the client side every unauthenticated request (and the global error state) lands on `+error.svelte`, while the dashboard lives in `+page.svelte`. It uses form actions for more or less everything, which are defined in `+page.server.js`. The filenames in the `#lib/server` folder accurately describe what they do, most handle the logic of the sqlite table with the respective name.
 
 ## contributions
 

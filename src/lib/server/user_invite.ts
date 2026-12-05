@@ -1,4 +1,4 @@
-import { env } from '$env/dynamic/private';
+import { ORIGIN } from '$app/env/private';
 import { prisma } from './db.js';
 import { ulid } from 'ulid';
 
@@ -12,7 +12,7 @@ export interface UserInvite {
 }
 
 function inviteLink(invite_token: string): string {
-	return `${env.ORIGIN}/?invite_token=${invite_token}`;
+	return `${ORIGIN}/?invite_token=${invite_token}`;
 }
 
 export async function createInvite(user_id: string, email: string): Promise<UserInvite> {

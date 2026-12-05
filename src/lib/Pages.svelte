@@ -69,8 +69,10 @@
 				} else {
 					triggerBounce('left');
 				}
-			}}><ArrowIcon /></button
+			}}
 		>
+			<ArrowIcon />
+		</button>
 		<button
 			aria-label="Next Page"
 			onclick={() => {
@@ -79,8 +81,10 @@
 				} else {
 					triggerBounce('right');
 				}
-			}}><ArrowIcon /></button
+			}}
 		>
+			<ArrowIcon />
+		</button>
 	</div>
 </main>
 

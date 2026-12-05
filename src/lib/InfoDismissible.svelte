@@ -24,8 +24,10 @@
 	>
 		<span>{title}</span><button
 			class="btn-small btn-icon btn-secondary"
-			onclick={() => (dismissed = true)}><CloseIcon /></button
+			onclick={() => (dismissed = true)}
 		>
+			<CloseIcon />
+		</button>
 	</p>
 {/if}
 

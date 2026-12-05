@@ -1,8 +1,12 @@
 # step 1: build sveltekit app
-FROM node:24 AS builder
+ARG NODE_VERSION
+FROM node:${NODE_VERSION}-bookworm AS builder
 WORKDIR /app
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN PNPM_VERSION="$(node -p 'require("./package.json").devEngines.packageManager.version')" \
+    && cd /usr/local && npm install --global "pnpm@$PNPM_VERSION"
 COPY . .
-RUN npm install --include=dev
+RUN pnpm install --frozen-lockfile
 
 ARG ORIGIN=http://localhost:3000
 ARG PUBLIC_APP_NAMESPACE=zentara
@@ -11,12 +15,12 @@ ENV NODE_ENV=production
 ENV ORIGIN=${ORIGIN}
 ENV PUBLIC_APP_NAMESPACE=${PUBLIC_APP_NAMESPACE}
 ENV BODY_SIZE_LIMIT=1000000
-RUN npm run prisma:generate
-RUN npm run build
-RUN npm prune --omit=dev
+RUN pnpm prisma:generate
+RUN pnpm build
+RUN pnpm prune --prod
 
 # step 2: copy sveltekit build output to a new image
-FROM node:24-slim
+FROM node:${NODE_VERSION}-bookworm-slim
 WORKDIR /app
 COPY --from=builder /app/build build/
 COPY --from=builder /app/static static/
@@ -38,4 +42,4 @@ ENV DATABASE_URL=file:./data/db.sqlite
 VOLUME /app/data
 EXPOSE 3000
 
-CMD [ "npm", "run", "start:prod" ]
+CMD [ "sh", "-c", "node node_modules/prisma/build/index.js migrate deploy && node build" ]

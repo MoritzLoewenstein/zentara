@@ -3,42 +3,24 @@ on:
 
 jobs:
   pull_request:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    env:
+      DATABASE_URL: file:./data/db.sqlite
+      PUBLIC_APP_NAMESPACE: zentara
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: volta-cli/action@v5.0.0
-
-      - name: Cache dependencies
-        id: cache-dependencies
-        uses: actions/cache@v6.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          path: ~/.npm
-          key: npm-${{ hashFiles('package-lock.json') }}
-          restore-keys: npm-
+          node-version-file: package.json
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install pinned pnpm
+        working-directory: ${{ runner.temp }}
+        run: npm install --global "pnpm@$(node -p "require('$GITHUB_WORKSPACE/package.json').devEngines.packageManager.version")"
 
-      - name: npm run prisma:generate
-        run: |
-          echo "${{ vars.ENV_FILE }}" > .env
-          npm run prisma:generate
-          rm -rf .env
-
-      - name: npm run check
-        run: |
-          echo "${{ vars.ENV_FILE }}" > .env
-          npm run check
-          rm -rf .env
-
-      - name: Run lint
-        run: npm run lint
-
-      #- name: Run integration tests
-      #  run: |
-      #    npx playwright install
-      #    npm run test:integration
-
-      #- name: Run unit tests
-      #  run: npm run test:unit
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm prisma:generate
+      - run: pnpm check
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build

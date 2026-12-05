@@ -1,7 +1,7 @@
 import { redirect } from '@sveltejs/kit';
-import { invalidateSession } from '$lib/server/session';
+import { invalidateSession } from '#lib/server/session.ts';
 import type { RequestHandler } from './$types';
-import HttpStatusCode from '$lib/shared/HttpStatusCode';
+import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
 
 export const GET: RequestHandler = async ({ cookies }) => {
 	const session_id = cookies.get('session_id');

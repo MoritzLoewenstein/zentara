@@ -1,13 +1,13 @@
 import { error } from '@sveltejs/kit';
-import { saveDashboard } from '$lib/server/dashboard';
-import { getSessionUserInfo } from '$lib/server/session';
-import { formatDataUrl, parseDataUrl } from '$lib/server/util/dataurl';
+import { saveDashboard } from '#lib/server/dashboard.ts';
+import { getSessionUserInfo } from '#lib/server/session.ts';
+import { formatDataUrl, parseDataUrl } from '#lib/server/util/dataurl.ts';
 import { JSDOM } from 'jsdom';
 import DomPurify from 'dompurify';
 import { optimize } from 'svgo';
 import type { RequestHandler } from './$types';
-import type { Dashboard } from '$lib/server/dashboard';
-import HttpStatusCode from '$lib/shared/HttpStatusCode';
+import type { Dashboard } from '#lib/server/dashboard.ts';
+import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
 
 const window = new JSDOM().window;
 const purify = DomPurify(window);

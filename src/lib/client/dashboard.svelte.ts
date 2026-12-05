@@ -1,4 +1,4 @@
-import type { Dashboard, Application, Bookmark } from '$lib/server/dashboard';
+import type { Dashboard, Application, Bookmark } from '#lib/server/dashboard.ts';
 
 export const DASHBOARD_VIEW = {
 	DASHBOARD: 'default',

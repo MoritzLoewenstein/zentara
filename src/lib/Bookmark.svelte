@@ -21,8 +21,10 @@
 			type="button"
 			title="edit bookmark '{title}'"
 			class="btn-small btn-secondary edit"
-			onclick={editBookmark}><EditIcon /></button
+			onclick={editBookmark}
 		>
+			<EditIcon />
+		</button>
 	</div>
 {:else}
 	<!-- eslint-disable-next-line svelte/no-navigation-without-resolve is absolute link -->
