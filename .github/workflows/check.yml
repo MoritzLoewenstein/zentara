@@ -24,3 +24,18 @@ jobs:
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm build
+
+      - name: Build and smoke-test production image
+        run: |
+          docker build --build-arg NODE_VERSION="$(node -p 'require("./package.json").engines.node')" --tag app:ci .
+          docker run --detach --name app-ci --publish 3000:3000 app:ci
+          trap 'docker logs app-ci; docker rm --force app-ci' EXIT
+          for attempt in {1..30}; do
+            status=$(curl --silent --output /tmp/app.html --write-out '%{http_code}' http://localhost:3000/ || true)
+            if [[ "$status" == 401 ]] && grep --quiet '?/register' /tmp/app.html; then
+              echo 'Production migrations and first-user registration page passed'
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
