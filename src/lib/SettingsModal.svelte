@@ -201,12 +201,13 @@
 		margin-inline-end: -1px;
 	}
 
-	.tabs button:hover {
+	.tabs button[aria-selected='false']:hover {
 		background: var(--offwhite);
 	}
 
 	.tabs button[aria-selected='true'] {
 		border-bottom-color: transparent;
+		cursor: default;
 	}
 
 	.tabs button:focus-visible {
