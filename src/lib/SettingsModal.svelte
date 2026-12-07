@@ -154,6 +154,7 @@
 
 <style>
 	dialog {
+		--tab-inline-padding: clamp(0.4rem, 2vw, 1rem);
 		box-sizing: border-box;
 		width: min(720px, calc(100% - 2rem));
 		height: min(38rem, calc(100dvh - 2rem));
@@ -166,7 +167,6 @@
 		height: 100%;
 		display: flex;
 		flex-direction: column;
-		padding: clamp(0.75rem, 3vw, 1.5rem);
 	}
 
 	header {
@@ -180,6 +180,7 @@
 		flex-shrink: 0;
 		min-height: 44px;
 		line-height: 0;
+		border-top: 0;
 	}
 
 	.tabs {
@@ -192,9 +193,14 @@
 		background: transparent;
 		color: var(--blue);
 		border: 1px solid var(--blue);
+		border-top: 0;
 		min-height: 44px;
-		padding-inline: clamp(0.4rem, 2vw, 1rem);
+		padding-inline: var(--tab-inline-padding);
 		transition: none;
+	}
+
+	.tabs button:first-child {
+		border-inline-start: 0;
 	}
 
 	.tabs button:not(:last-child) {
@@ -222,7 +228,7 @@
 		flex: 1;
 		min-height: 0;
 		overflow: auto;
-		padding: 1rem 2px 2px;
+		padding: clamp(0.75rem, 3vw, 1.5rem) var(--tab-inline-padding);
 	}
 
 	label {

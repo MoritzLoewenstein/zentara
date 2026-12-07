@@ -392,11 +392,14 @@
 		gap: 0.2rem 0.375rem;
 		margin-top: 0.5rem;
 		font-size: 13px;
+		line-height: 1;
 	}
 
 	.status-dot {
-		width: 0.5rem;
-		height: 0.5rem;
+		box-sizing: border-box;
+		flex-shrink: 0;
+		width: 1lh;
+		height: 1lh;
 		border: 1px solid var(--blue);
 	}
 
