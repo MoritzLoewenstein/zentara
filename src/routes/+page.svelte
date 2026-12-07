@@ -3,6 +3,7 @@
 	import Modals from '#lib/Modals.svelte';
 	import Page from '#lib/Page.svelte';
 	import Pages from '#lib/Pages.svelte';
+	import StravaActivities from '#lib/StravaActivities.svelte';
 </script>
 
 <Modals />
@@ -10,6 +11,8 @@
 	<Page>
 		<Dashboard />
 	</Page>
-	<Page>Seite 2</Page>
+	<Page>
+		<StravaActivities />
+	</Page>
 	<Page>Seite 3</Page>
 </Pages>

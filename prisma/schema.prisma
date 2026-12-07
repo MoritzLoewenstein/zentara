@@ -121,3 +121,17 @@ model UserRecord {
   @@unique([userId, recordType, externalId])
   @@index([userId, recordType])
 }
+
+model QueueJob {
+  id          String   @id @default(cuid())
+  type        String
+  key         String?
+  payload     Json
+  attempts    Int      @default(0)
+  attemptsMax Int      @default(5) @map("attempts_max")
+  availableAt DateTime @default(now()) @map("available_at")
+
+  @@unique([type, key])
+  @@index([availableAt])
+  @@map("queue_jobs")
+}

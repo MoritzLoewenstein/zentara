@@ -1,0 +1,440 @@
+import { createHmac } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { prisma } from '../src/lib/server/db';
+import queue from '../src/lib/server/queue';
+import strava from '../src/lib/server/strava';
+import { GET, POST } from '../src/routes/api/webhook/strava/+server';
+import {
+	ACTIVITY_SYNC_JOB,
+	STRAVA_ACTIVITY_JOB,
+	deleteActivityHistory,
+	enqueueActivityHistory,
+	importActivityHistory,
+	importStravaActivity
+} from '../src/lib/server/activity_sync';
+
+vi.mock('$app/env', () => ({ dev: false }));
+vi.mock('$app/env/private', () => ({
+	ORIGIN: 'https://zentara.example.test',
+	STRAVA_CLIENT_ID: '42',
+	STRAVA_CLIENT_SECRET: 'test-secret',
+	POLARFLOW_CLIENT_ID: '',
+	POLARFLOW_CLIENT_SECRET: ''
+}));
+
+vi.mock('../src/lib/server/db', async () => {
+	const { PrismaClient } = await import('../generated/prisma/client');
+	const { PrismaBetterSqlite3 } = await import('@prisma/adapter-better-sqlite3');
+	const adapter = new PrismaBetterSqlite3({ url: ':memory:' });
+	const connect = adapter.connect.bind(adapter);
+	adapter.connect = async () => {
+		const db = await connect();
+		const migrations = new URL('../prisma/migrations/', import.meta.url);
+		for (const entry of readdirSync(migrations, { withFileTypes: true }).sort((a, b) =>
+			a.name.localeCompare(b.name)
+		)) {
+			if (entry.isDirectory()) {
+				await db.executeScript(
+					readFileSync(new URL(`${entry.name}/migration.sql`, migrations), 'utf8')
+				);
+			}
+		}
+		return db;
+	};
+	return { prisma: new PrismaClient({ adapter }) };
+});
+
+const retryJob = vi.fn(async (payload: unknown) => {
+	throw new Error(`Test failure: ${payload}`);
+});
+const handlers = {
+	[ACTIVITY_SYNC_JOB]: importActivityHistory,
+	[STRAVA_ACTIVITY_JOB]: importStravaActivity,
+	'retry-test': retryJob
+};
+
+beforeAll(() => {
+	vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+});
+
+afterAll(async () => {
+	vi.clearAllTimers();
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+	await prisma.$disconnect();
+});
+
+it('creates, updates and deletes only the matching Strava activity through the webhook queue', async () => {
+	const userId = 'webhook-user';
+	const athleteId = '9007199254740997';
+	const activityId = '9007199254740993';
+	await prisma.user.create({
+		data: { id: userId, email: 'webhook@example.test', password: 'test-password' }
+	});
+	await prisma.oAuthConnection.create({
+		data: {
+			userId,
+			provider: 'strava',
+			externalAccountId: athleteId,
+			accessToken: 'athlete-token',
+			refreshToken: 'test-refresh',
+			expiresAt: new Date(Date.now() + 60_000)
+		}
+	});
+	const callbackUrl = 'https://zentara.example.test/api/webhook/strava';
+	let registered = false;
+	let removedOldSubscription = false;
+	let name = 'Lunch ride';
+	let activityExists = true;
+	const activityRequest = vi.fn(async (url: URL, init?: RequestInit) => {
+		expect(url.pathname).toBe(`/api/v3/activities/${activityId}`);
+		expect(new Headers(init?.headers).get('authorization')).toBe('Bearer athlete-token');
+		return activityExists
+			? Response.json({
+					id_str: activityId,
+					name,
+					distance: 12345,
+					map: { summary_polyline: '', polyline: '??gEgEfEoK' }
+				})
+			: new Response(null, { status: 404 });
+	});
+	vi.stubGlobal('fetch', async (input: URL | string, init?: RequestInit) => {
+		const url = new URL(input);
+		if (url.pathname === '/api/v3/push_subscriptions/98' && init?.method === 'DELETE') {
+			removedOldSubscription = true;
+			return new Response(null, { status: 204 });
+		}
+		if (url.pathname !== '/api/v3/push_subscriptions') return activityRequest(url, init);
+		if (init?.method !== 'POST') {
+			return Response.json([{ id: 98, callback_url: `${callbackUrl}/${'a'.repeat(64)}` }]);
+		}
+		const form = init.body as URLSearchParams;
+		expect(form.get('callback_url')).toBe(callbackUrl);
+		const callback = new URL(callbackUrl);
+		callback.searchParams.set('hub.mode', 'subscribe');
+		callback.searchParams.set('hub.challenge', 'test-challenge');
+		callback.searchParams.set('hub.verify_token', form.get('verify_token')!);
+		const response = await GET({ url: callback } as Parameters<typeof GET>[0]);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ 'hub.challenge': 'test-challenge' });
+		registered = true;
+		return Response.json({ id: 123 });
+	});
+	await strava.init();
+	expect(removedOldSubscription).toBe(true);
+	expect(registered).toBe(true);
+	const deliver = (
+		aspect = 'create',
+		owner = athleteId,
+		signature?: 'missing' | 'tampered' | 'expired' | 'truncated'
+	) => {
+		const body = `{"object_type":"activity","aspect_type":"${aspect}","owner_id":${owner},"object_id":${activityId}}`;
+		const t = Math.floor(Date.now() / 1000) - (signature === 'expired' ? 301 : 0);
+		const digest = createHmac('sha256', 'test-secret').update(`${t}.${body}`).digest('hex');
+		const headers = new Headers({ 'content-type': 'application/json' });
+		if (signature !== 'missing') {
+			headers.set(
+				'x-strava-signature',
+				`t=${t},v1=${signature === 'truncated' ? digest.slice(0, -1) : digest}`
+			);
+		}
+		return POST({
+			request: new Request(callbackUrl, {
+				method: 'POST',
+				headers,
+				body: signature === 'tampered' ? `${body} ` : body
+			})
+		} as Parameters<typeof POST>[0]);
+	};
+	expect((await deliver('create', athleteId, 'missing')).status).toBe(404);
+	expect((await deliver('create', athleteId, 'tampered')).status).toBe(401);
+	expect((await deliver('create', athleteId, 'expired')).status).toBe(401);
+	expect((await deliver('create', athleteId, 'truncated')).status).toBe(401);
+	expect((await deliver('unsupported')).status).toBe(200);
+	expect((await deliver('create', '123')).status).toBe(200);
+	expect(await prisma.queueJob.count()).toBe(0);
+	expect((await deliver()).status).toBe(200);
+	expect((await deliver()).status).toBe(200);
+	expect(await prisma.queueJob.count()).toBe(1);
+	expect(activityRequest).not.toHaveBeenCalled();
+
+	const records = () => prisma.userRecord.findMany({ where: { userId } });
+	queue.start(handlers);
+	await vi.waitFor(async () => {
+		expect(await prisma.queueJob.count()).toBe(0);
+		expect(await records()).toMatchObject([
+			{
+				recordType: 'strava.activity.v1',
+				externalId: activityId,
+				value: { name: 'Lunch ride', distanceMeters: 12345, routePolyline: '??gEgEfEoK' }
+			}
+		]);
+	});
+	expect(activityRequest).toHaveBeenCalledTimes(1);
+	const [first] = await records();
+	name = 'Renamed lunch ride';
+	expect((await deliver('update')).status).toBe(200);
+	await vi.waitFor(
+		async () => {
+			expect(await prisma.queueJob.count()).toBe(0);
+			expect(await records()).toMatchObject([{ id: first.id, value: { name } }]);
+		},
+		{ timeout: 3_000 }
+	);
+
+	const keep = await prisma.userRecord.create({
+		data: { userId, externalId: activityId, recordType: 'polar.activity.v1', value: {} }
+	});
+	expect((await deliver('delete')).status).toBe(200);
+	await vi.waitFor(
+		async () => {
+			expect(await prisma.queueJob.count()).toBe(0);
+			expect(await prisma.userRecord.findUnique({ where: { id: first.id } })).not.toBeNull();
+		},
+		{ timeout: 3_000 }
+	);
+
+	activityExists = false;
+	expect((await deliver('delete')).status).toBe(200);
+	expect((await deliver('delete')).status).toBe(200);
+	await vi.waitFor(
+		async () => {
+			expect(await prisma.queueJob.count()).toBe(0);
+			expect((await records()).map(({ id }) => id)).toEqual([keep.id]);
+		},
+		{ timeout: 3_000 }
+	);
+});
+
+it('imports all Strava pages and updates the same activity IDs on a history resync', async () => {
+	await prisma.user.create({
+		data: { id: 'user-1', email: 'user@example.test', password: 'unused' }
+	});
+	await prisma.oAuthConnection.create({
+		data: {
+			userId: 'user-1',
+			provider: 'strava',
+			externalAccountId: '42',
+			accessToken: 'test-token',
+			refreshToken: 'test-refresh',
+			expiresAt: new Date(Date.now() + 60_000)
+		}
+	});
+	let prefix = 'initial';
+	vi.stubGlobal('fetch', async (url: URL) => {
+		expect(url.pathname).toBe('/api/v3/athlete/activities');
+		expect(url.searchParams.has('after')).toBe(false);
+		const page = Number(url.searchParams.get('page'));
+		return Response.json(
+			page <= 2
+				? [
+						{
+							id: 9007199254740992,
+							id_str: `900719925474099${page + 2}`,
+							name: `${prefix} ${page}`,
+							start_date: '2014-08-01T09:23:00Z',
+							map: page === 1 ? { summary_polyline: '??gEgEfEoK' } : { summary_polyline: null }
+						}
+					]
+				: []
+		);
+	});
+
+	const readActivities = () =>
+		prisma.userRecord.findMany({
+			where: { userId: 'user-1', recordType: 'strava.activity.v1' },
+			orderBy: { externalId: 'asc' }
+		});
+	const sync = () => enqueueActivityHistory('user-1', 'strava');
+	expect(await sync()).toBe(true);
+	queue.start(handlers);
+	await vi.waitFor(
+		async () => {
+			expect(await prisma.queueJob.count()).toBe(0);
+			expect((await readActivities()).map((record) => record.externalId)).toEqual([
+				'9007199254740993',
+				'9007199254740994'
+			]);
+		},
+		{ timeout: 3_000 }
+	);
+	const initial = await readActivities();
+	prefix = 'updated';
+	expect(await sync()).toBe(true);
+	await vi.waitFor(
+		async () => {
+			expect(await prisma.queueJob.count()).toBe(0);
+			const updated = await readActivities();
+			expect(updated.map((record) => record.id)).toEqual(initial.map((record) => record.id));
+			expect(updated.map((record) => record.value)).toMatchObject([
+				{ name: 'updated 1', startedAt: '2014-08-01T09:23:00.000Z', routePolyline: '??gEgEfEoK' },
+				{ name: 'updated 2', startedAt: '2014-08-01T09:23:00.000Z', routePolyline: null }
+			]);
+		},
+		{ timeout: 3_000 }
+	);
+});
+
+it('imports an older Polar session across empty windows without skipping or repeating dates', async () => {
+	await prisma.user.create({
+		data: { id: 'user-2', email: 'polar@example.test', password: 'test-password' }
+	});
+	await prisma.oAuthConnection.create({
+		data: {
+			userId: 'user-2',
+			provider: 'polarflow',
+			externalAccountId: 'polar@example.test',
+			accessToken: 'test-token',
+			refreshToken: 'test-refresh',
+			expiresAt: new Date(Date.now() + 60_000)
+		}
+	});
+	const windows: { from: number; to: number }[] = [];
+	const historical = '2015-02-03T15:00:00Z';
+	vi.stubGlobal('fetch', async (url: URL) => {
+		expect(url.pathname).toBe('/v4/data/training-sessions/list');
+		expect(url.searchParams.has('features')).toBe(false);
+		const from = Date.parse(url.searchParams.get('from')!);
+		const to = Date.parse(url.searchParams.get('to')!);
+		windows.push({ from, to });
+		const found = from <= Date.parse(historical) && Date.parse(historical) < to;
+		return Response.json({
+			trainingSessions: found
+				? [{ identifier: { id: 'old-session' }, name: 'Old Polar workout', startTime: historical }]
+				: []
+		});
+	});
+	expect(await enqueueActivityHistory('user-2', 'polarflow')).toBe(true);
+	queue.start(handlers);
+	await vi.waitFor(
+		async () => {
+			expect(await prisma.queueJob.count()).toBe(0);
+			expect(
+				await prisma.userRecord.findMany({
+					where: { userId: 'user-2', recordType: 'polar.activity.v1' }
+				})
+			).toMatchObject([
+				{
+					externalId: 'old-session',
+					value: { name: 'Old Polar workout', startedAt: '2015-02-03T15:00:00.000Z' }
+				}
+			]);
+		},
+		{ timeout: 3_000 }
+	);
+	expect(windows.at(-1)?.from).toBe(Date.UTC(2000, 0, 1));
+	for (const [i, { from, to }] of windows.entries()) {
+		expect(to - from).toBeGreaterThan(0);
+		expect(to - from).toBeLessThanOrEqual(90 * 86_400_000);
+		const next = windows[i + 1];
+		if (next) expect(next.to).toBe(from);
+	}
+});
+
+it('deletes only the requested activity history and ignores a cancelled import response', async () => {
+	const userId = 'deleting-user';
+	const otherUserId = 'other-user';
+	await prisma.user.createMany({
+		data: [userId, otherUserId].map((id) => ({ id, email: `${id}@example.test`, password: 'test' }))
+	});
+	const connection = await prisma.oAuthConnection.create({
+		data: {
+			userId,
+			provider: 'strava',
+			externalAccountId: 'deleting-athlete',
+			accessToken: 'test-token',
+			refreshToken: 'test-refresh',
+			expiresAt: new Date(Date.now() + 60_000)
+		}
+	});
+	const recordType = 'strava.activity.v1';
+	await prisma.userRecord.createMany({
+		data: [
+			{ userId, recordType, externalId: '100', value: {} },
+			{ userId, recordType: 'polar.activity.v1', externalId: '100', value: {} },
+			{ userId: otherUserId, recordType, externalId: '100', value: {} }
+		]
+	});
+	const latePage = Promise.withResolvers<Response>();
+	let waitingOnProvider = false;
+	let freshSync = false;
+	vi.stubGlobal('fetch', async (url: URL) => {
+		const page = Number(url.searchParams.get('page'));
+		if (page === 1) return Response.json([{ id: freshSync ? 103 : 101 }]);
+		if (page === 2 && !freshSync) {
+			waitingOnProvider = true;
+			return latePage.promise;
+		}
+		return Response.json([]);
+	});
+	const readActivities = () => prisma.userRecord.findMany({ where: { userId, recordType } });
+	expect(await enqueueActivityHistory(userId, 'strava')).toBe(true);
+	queue.start(handlers);
+	try {
+		await vi.waitFor(() => expect(waitingOnProvider).toBe(true), { timeout: 3_000 });
+		expect(await deleteActivityHistory(userId, 'strava')).toBe(2);
+		expect(await deleteActivityHistory(userId, 'strava')).toBe(0);
+		expect(await readActivities()).toEqual([]);
+		expect(
+			await prisma.userRecord.count({ where: { userId, recordType: 'polar.activity.v1' } })
+		).toBe(1);
+		expect(await prisma.userRecord.count({ where: { userId: otherUserId, recordType } })).toBe(1);
+		expect(
+			await prisma.oAuthConnection.findUnique({
+				where: { userId_provider: { userId, provider: 'strava' } }
+			})
+		).toEqual(connection);
+
+		freshSync = true;
+		expect(await enqueueActivityHistory(userId, 'strava')).toBe(true);
+	} finally {
+		latePage.resolve(Response.json([{ id: 102 }]));
+	}
+	await vi.waitFor(async () => {
+		expect(await prisma.queueJob.count()).toBe(0);
+		expect((await readActivities()).map(({ externalId }) => externalId)).toEqual(['103']);
+	});
+});
+
+it('honors each queued job’s attempt limit and waits before retrying', async () => {
+	const logs = vi.spyOn(console, 'error').mockImplementation(() => {});
+	try {
+		await expect(queue.add('retry-test', 'invalid', { attemptsMax: 0 })).rejects.toThrow(
+			RangeError
+		);
+		await queue.add('retry-test', 'once', { attemptsMax: 1 });
+		await queue.add('retry-test', 'twice', { key: 'twice', attemptsMax: 2 });
+		await queue.add('retry-test', 'duplicate', { key: 'twice', attemptsMax: 5 });
+		queue.start(handlers);
+
+		await vi.waitFor(
+			async () => {
+				expect(retryJob.mock.calls.map(([payload]) => payload).sort()).toEqual(['once', 'twice']);
+				expect(await prisma.queueJob.findMany({ where: { type: 'retry-test' } })).toMatchObject([
+					{ attempts: 1, attemptsMax: 2, payload: 'twice' }
+				]);
+			},
+			{ timeout: 3_000 }
+		);
+
+		const pending = await prisma.queueJob.findUniqueOrThrow({
+			where: { type_key: { type: 'retry-test', key: 'twice' } }
+		});
+		expect(pending.availableAt.getTime() - Date.now()).toBeGreaterThan(55_000);
+		vi.setSystemTime(pending.availableAt.getTime());
+		await vi.waitFor(
+			async () => {
+				expect(await prisma.queueJob.count({ where: { type: 'retry-test' } })).toBe(0);
+				expect(retryJob.mock.calls.map(([payload]) => payload).sort()).toEqual([
+					'once',
+					'twice',
+					'twice'
+				]);
+			},
+			{ timeout: 3_000 }
+		);
+	} finally {
+		logs.mockRestore();
+	}
+});

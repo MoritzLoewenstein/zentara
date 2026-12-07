@@ -5,7 +5,6 @@ import {
 	updateOauthConnection,
 	getAccessToken,
 	deleteConnection,
-	updateOauthAccountInfo,
 	getRefreshToken
 } from './oauth_connection';
 import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
@@ -14,25 +13,17 @@ import type { JsonObject } from '@prisma/client/runtime/client';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import option from './option';
 import type { RouteId } from '$app/types';
+import { ACTIVITY_RECORD_TYPE } from '#lib/shared/types.ts';
 
 const STRAVA_WEBHOOK_VERIFY_TOKEN_KEY = 'strava.webhook.verify_token';
 
 class Strava {
-	// eslint-disable-next-line no-unused-private-class-members
-	#recordType = 'strava.activity.v1';
+	readonly recordType = ACTIVITY_RECORD_TYPE.strava;
 
 	#getRedirectUrl() {
 		const route: RouteId = '/oauth/strava/callback';
 		const host = dev ? 'http://localhost:5173' : ORIGIN;
 		return host + route;
-	}
-
-	#getWebhookCallbackUrl(): string {
-		if (dev) {
-			return 'https://hooks.monilo.org/hook/01KRVSRT0A6VTXKBN3DYVQEKMB';
-		}
-		const route: RouteId = '/api/webhook/strava';
-		return ORIGIN + route;
 	}
 
 	async init(): Promise<void> {
@@ -75,22 +66,22 @@ class Strava {
 		}
 
 		const body = await res.json();
-		const athlete_id = body.athlete?.id ? String(body.athlete.id) : '';
+		const [, profile] = await this.#fetch<JsonObject>(body.access_token, '/athlete');
+		const athlete = body.athlete ?? profile;
+		const athlete_id =
+			athlete?.id_str ?? (Number.isSafeInteger(athlete?.id) ? String(athlete.id) : null);
+		if (profile === null || !athlete_id) {
+			console.error('strava: profile or athlete ID missing');
+			return false;
+		}
 		await updateOauthConnection(
 			user_id,
 			'strava',
 			body.access_token,
 			body.refresh_token,
-			body.expires_in
+			body.expires_in,
+			{ id: athlete_id, profile }
 		);
-		const profile = await this.fetchProfile(user_id);
-		if (profile === null) {
-			console.error('strava: profile failed');
-			// rollback oauth connection, we require a successfull fetchProfile call
-			await this.delete(user_id);
-			return false;
-		}
-		await updateOauthAccountInfo(user_id, 'strava', profile, athlete_id);
 		return true;
 	}
 
@@ -112,6 +103,7 @@ class Strava {
 		searchParams.append('refresh_token', refresh_token);
 		const res = await fetch('https://www.strava.com/oauth/token', {
 			method: 'POST',
+			signal: AbortSignal.timeout(30_000),
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/x-www-form-urlencoded'
@@ -131,55 +123,41 @@ class Strava {
 			'strava',
 			body.access_token,
 			body.refresh_token,
-			body.expires_in
+			body.expires_in,
+			{ previousRefreshToken: refresh_token }
 		);
 		return body.access_token;
 	}
 
-	async #fetch<T>(
-		user_id: string,
-		path: string,
-		options: RequestInit = {}
-	): Promise<[boolean, T | null]> {
-		const access_token = await this.#getAccessToken(user_id);
-		if (access_token === null) {
-			console.error('strava: fetch no access_token');
-			return [false, null];
-		}
+	async #fetch<T>(access_token: string, path: string): Promise<[number, T | null]> {
 		const base_url = 'https://www.strava.com/api/v3';
 		const url = new URL(base_url + path);
 		const res = await fetch(url, {
+			signal: AbortSignal.timeout(30_000),
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
-				Authorization: `Bearer ${access_token}`,
-				...options.headers
-			},
-			...options
+				Authorization: `Bearer ${access_token}`
+			}
 		});
 
 		if (!res.ok) {
-			const data = await res.text();
-			console.error('strava: failed request', res.status, data);
-			return [false, null];
+			if (res.status !== HttpStatusCode.NOT_FOUND)
+				console.error('strava: failed request', res.status);
+			return [res.status, null];
 		}
 
 		if (res.status === HttpStatusCode.NO_CONTENT) {
-			return [true, null];
+			return [res.status, null];
 		}
 
 		const data = await res.json();
-		return [true, data];
+		return [res.status, data];
 	}
 
 	async delete(user_id: string): Promise<boolean> {
 		await deleteConnection(user_id, 'strava');
 		return true;
-	}
-
-	async fetchProfile(user_id: string): Promise<JsonObject | null> {
-		const [_, athlete] = await this.#fetch<JsonObject>(user_id, '/athlete');
-		return athlete;
 	}
 
 	/**
@@ -197,7 +175,8 @@ class Strava {
 			return;
 		}
 
-		const callback_url = this.#getWebhookCallbackUrl();
+		const route: RouteId = '/api/webhook/strava';
+		const callback_url = ORIGIN + route;
 		try {
 			const listUrl = new URL('https://www.strava.com/api/v3/push_subscriptions');
 			listUrl.searchParams.append('client_id', STRAVA_CLIENT_ID);
@@ -242,12 +221,7 @@ class Strava {
 			// single-use
 			await option.delete(STRAVA_WEBHOOK_VERIFY_TOKEN_KEY);
 			if (!createRes.ok) {
-				console.error(
-					'strava: failed to register webhook',
-					createRes.status,
-					await createRes.text()
-				);
-				await option.delete(STRAVA_WEBHOOK_VERIFY_TOKEN_KEY);
+				console.error('strava: failed to register webhook', createRes.status);
 				return;
 			}
 			const created = await createRes.json();
@@ -282,9 +256,7 @@ class Strava {
 	}
 
 	/**
-	 * Verify the HMAC-SHA256 signature of a webhook event POST.
-	 * Header format: `t=<unix>,v1=<hex>`.
-	 * The signing secret is the Strava client_secret (the only shared secret).
+	 * Verify the webhook POST body against `X-Strava-Signature` (`t=<unix>,v1=<hex>`).
 	 */
 	verifyWebhookSignature(signatureHeader: string | null, rawBody: string): boolean {
 		if (!signatureHeader || !STRAVA_CLIENT_SECRET) {
@@ -313,21 +285,35 @@ class Strava {
 		return timingSafeEqual(a, b);
 	}
 
-	async fetchActivities(user_id: string): Promise<JsonObject[] | null> {
-		const startDate = new Date();
-		startDate.setMonth(startDate.getMonth() - 1);
-		const endDate = new Date();
-		const searchParams = new URLSearchParams();
-		searchParams.append('after', (startDate.getTime() / 1000).toFixed(0));
-		searchParams.append('before', (endDate.getTime() / 1000).toFixed(0));
-		const [success, activities] = await this.#fetch<JsonObject[]>(
-			user_id,
-			'/athlete/activities?' + searchParams.toString()
+	async fetchActivity(user_id: string, activity_id: string): Promise<JsonObject | null> {
+		const access_token = await this.#getAccessToken(user_id);
+		if (!access_token) throw new Error('Missing Strava access token');
+		const [status, activity] = await this.#fetch<JsonObject>(
+			access_token,
+			`/activities/${activity_id}`
 		);
-		if (!success || activities === null) {
-			return [];
+		if (status === HttpStatusCode.NOT_FOUND) return null;
+		if (!activity) throw new Error('Strava activity request failed');
+		return activity;
+	}
+
+	async *fetchActivities(user_id: string, to: Date): AsyncGenerator<JsonObject[]> {
+		const access_token = await this.#getAccessToken(user_id);
+		if (!access_token) throw new Error('Missing Strava access token');
+		const searchParams = new URLSearchParams({
+			before: String(Math.floor(to.getTime() / 1000)),
+			per_page: '200'
+		});
+		for (let page = 1; ; page++) {
+			searchParams.set('page', String(page));
+			const [, activities] = await this.#fetch<JsonObject[]>(
+				access_token,
+				'/athlete/activities?' + searchParams
+			);
+			if (!Array.isArray(activities)) throw new Error('Strava activity request failed');
+			if (!activities.length) return;
+			yield activities;
 		}
-		return activities;
 	}
 }
 

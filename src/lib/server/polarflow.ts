@@ -5,7 +5,6 @@ import {
 	updateOauthConnection,
 	getAccessToken,
 	deleteConnection,
-	updateOauthAccountInfo,
 	getRefreshToken
 } from './oauth_connection';
 import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
@@ -13,14 +12,16 @@ import { dev } from '$app/env';
 import type { JsonObject } from '@prisma/client/runtime/client';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import option from './option';
-import type { PolarFlowProfile } from '#lib/shared/types.ts';
+import { ACTIVITY_RECORD_TYPE, type PolarFlowProfile } from '#lib/shared/types.ts';
 import type { RouteId } from '$app/types';
 
 const POLARFLOW_WEBHOOK_SECRET_KEY = 'polarflow.webhook.signature_secret';
+const HISTORY_WINDOW_MS = 90 * 24 * 60 * 60 * 1_000;
+// AccessLink requires bounds. Start before Polar's online training services, including legacy imports.
+const HISTORY_START_MS = Date.UTC(2000, 0, 1);
 
 class PolarFlow {
-	// eslint-disable-next-line no-unused-private-class-members
-	#recordType = 'polar.activity.v1';
+	readonly recordType = ACTIVITY_RECORD_TYPE.polarflow;
 
 	#getRedirectUrl() {
 		const route: RouteId = '/oauth/polarflow/callback';
@@ -86,21 +87,19 @@ class PolarFlow {
 		}
 
 		const body = await res.json();
+		const profile = await this.#fetchProfile(body.access_token);
+		if (profile === null) {
+			console.error('polarflow: profile failed');
+			return false;
+		}
 		await updateOauthConnection(
 			user_id,
 			'polarflow',
 			body.access_token,
 			body.refresh_token,
-			body.expires_in
+			body.expires_in,
+			{ id: profile.basicInfo.email, profile }
 		);
-		const profile = await this.fetchProfile(user_id);
-		if (profile === null) {
-			console.error('polarflow: profile failed');
-			// rollback oauth connection, we require a successfull fetchProfile call
-			await this.delete(user_id);
-			return false;
-		}
-		await updateOauthAccountInfo(user_id, 'polarflow', profile, profile.basicInfo.email);
 		return true;
 	}
 
@@ -125,6 +124,7 @@ class PolarFlow {
 
 		const res = await fetch('https://auth.polar.com/oauth/token', {
 			method: 'POST',
+			signal: AbortSignal.timeout(30_000),
 			headers: {
 				Accept: 'application/json',
 				Authorization: `Basic ${polarClientAuth}`,
@@ -145,36 +145,26 @@ class PolarFlow {
 			'polarflow',
 			body.access_token,
 			body.refresh_token,
-			body.expires_in
+			body.expires_in,
+			{ previousRefreshToken: refresh_token }
 		);
 		return body.access_token;
 	}
 
-	async #fetch<T>(
-		user_id: string,
-		path: string,
-		options: RequestInit = {}
-	): Promise<[boolean, T | null]> {
-		const access_token = await this.#getAccessToken(user_id);
-		if (access_token === null) {
-			console.error('polarflow: fetch no access_token');
-			return [false, null];
-		}
+	async #fetch<T>(access_token: string, path: string): Promise<[boolean, T | null]> {
 		const base_url = 'https://www.polaraccesslink.com/v4/data';
 		const url = new URL(base_url + path);
 		const res = await fetch(url, {
+			signal: AbortSignal.timeout(30_000),
 			headers: {
 				Accept: 'application/json',
 				'Content-Type': 'application/json',
-				Authorization: `Bearer ${access_token}`,
-				...options.headers
-			},
-			...options
+				Authorization: `Bearer ${access_token}`
+			}
 		});
 
 		if (!res.ok) {
-			const data = await res.text();
-			console.error('polarflow: failed request', res.status, data);
+			console.error('polarflow: failed request', res.status);
 			return [false, null];
 		}
 
@@ -191,9 +181,13 @@ class PolarFlow {
 		return true;
 	}
 
-	async fetchProfile(user_id: string): Promise<PolarFlowProfile | null> {
-		const [_, user] = await this.#fetch<PolarFlowProfile>(user_id, `/user/account-data`);
-		return user;
+	async #fetchProfile(access_token: string): Promise<PolarFlowProfile | null> {
+		const [, response] = await this.#fetch<PolarFlowProfile | { accountData: PolarFlowProfile }>(
+			access_token,
+			'/user/account-data'
+		);
+		const profile = response && ('accountData' in response ? response.accountData : response);
+		return profile?.basicInfo?.email ? profile : null;
 	}
 
 	/**
@@ -303,21 +297,25 @@ class PolarFlow {
 		return timingSafeEqual(a, b);
 	}
 
-	async fetchActivities(user_id: string): Promise<JsonObject[]> {
-		const startDate = new Date();
-		startDate.setDate(startDate.getDate() - 7);
-		const endDate = new Date();
-		const searchParams = new URLSearchParams();
-		searchParams.append('from', startDate.toISOString().split('.')[0]);
-		searchParams.append('to', endDate.toISOString().split('.')[0]);
-		const [success, activities] = await this.#fetch<JsonObject[]>(
-			user_id,
-			'/training-sessions/list?' + searchParams.toString()
-		);
-		if (!success || activities === null) {
-			return [];
+	async *fetchActivities(user_id: string, until: Date): AsyncGenerator<JsonObject[]> {
+		const access_token = await this.#getAccessToken(user_id);
+		if (!access_token) throw new Error('Missing Polar Flow access token');
+		for (let to = until.getTime(); to > HISTORY_START_MS;) {
+			const from = Math.max(to - HISTORY_WINDOW_MS, HISTORY_START_MS);
+			const searchParams = new URLSearchParams({
+				from: new Date(from).toISOString(),
+				to: new Date(to).toISOString()
+			});
+			const [success, response] = await this.#fetch<{ trainingSessions?: JsonObject[] }>(
+				access_token,
+				'/training-sessions/list?' + searchParams
+			);
+			if (!success) throw new Error('Polar Flow activity request failed');
+			const sessions = response?.trainingSessions ?? [];
+			if (!Array.isArray(sessions)) throw new Error('Invalid Polar Flow training sessions');
+			yield sessions;
+			to = from;
 		}
-		return activities;
 	}
 }
 

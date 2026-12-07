@@ -4,6 +4,7 @@ import { verifyOauthState } from '#lib/server/oauth_connection.ts';
 import strava from '#lib/server/strava.ts';
 import type { RequestHandler } from './$types';
 import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
+import { enqueueActivityHistory } from '#lib/server/activity_sync.ts';
 
 export const GET: RequestHandler = async ({ url, cookies }) => {
 	const session_id = cookies.get('session_id');
@@ -19,21 +20,20 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 	const code = url.searchParams.get('code');
 	const state = url.searchParams.get('state');
 
-	//TODO error state display in AccountConnections.svelte
-
 	if (!code || !state) {
-		return redirect(HttpStatusCode.SEE_OTHER, '/?error=missing_params');
+		return redirect(HttpStatusCode.SEE_OTHER, '/?oauth_error=strava');
 	}
 
 	const state_valid = await verifyOauthState(user.id, 'strava', state);
 	if (!state_valid) {
-		return redirect(HttpStatusCode.SEE_OTHER, '/?error=invalid_state');
+		return redirect(HttpStatusCode.SEE_OTHER, '/?oauth_error=strava');
 	}
 
 	const success = await strava.receiveAccessToken(user.id, code);
 	if (!success) {
-		return redirect(HttpStatusCode.SEE_OTHER, '/?error=token_exchange_failed');
+		return redirect(HttpStatusCode.SEE_OTHER, '/?oauth_error=strava');
 	}
 
+	await enqueueActivityHistory(user.id, 'strava');
 	return redirect(HttpStatusCode.SEE_OTHER, '/?oauth_success=strava');
 };

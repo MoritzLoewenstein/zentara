@@ -17,16 +17,17 @@
 
 {#if show && !dismissed}
 	<p
-		class="success"
-		class:success={type === 'success' || !type}
+		class:success={type === 'success'}
 		class:error={type === 'error'}
 		transition:slide={{ easing: cubicOut }}
 	>
-		<span>{title}</span><button
+		<span role={type === 'error' ? 'alert' : 'status'}>{title}</span><button
 			class="btn-small btn-icon btn-secondary"
+			type="button"
+			aria-label="dismiss message"
 			onclick={() => (dismissed = true)}
 		>
-			<CloseIcon />
+			<span aria-hidden="true"><CloseIcon /></span>
 		</button>
 	</p>
 {/if}
@@ -38,7 +39,10 @@
 		column-gap: 1rem;
 		align-items: center;
 		font-size: 14px;
-		width: max-content;
+		inline-size: fit-content;
+		max-inline-size: 100%;
+		box-sizing: border-box;
+		margin: 0;
 		padding: 0.25rem 0.5rem;
 
 		&.success {
@@ -50,5 +54,14 @@
 			background: var(--orange);
 			border: 2px solid var(--orange);
 		}
+	}
+
+	p > span {
+		min-inline-size: 0;
+		overflow-wrap: anywhere;
+	}
+
+	button {
+		flex: none;
 	}
 </style>

@@ -1,12 +1,30 @@
 import { z } from 'zod';
-import { command } from '$app/server';
+import { command, getRequestEvent } from '$app/server';
 import polarflow from '#lib/server/polarflow.ts';
 import strava from '#lib/server/strava.ts';
-import { getRequestEvent } from '$app/server';
 import { error } from '@sveltejs/kit';
 import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
 import { getSessionUserInfo, updateSession } from '#lib/server/session.ts';
 import { getUnauthorizedData } from '#lib/server/unauthorized.ts';
+import { deleteActivityHistory, enqueueActivityHistory } from '#lib/server/activity_sync.ts';
+
+export const resyncActivityHistory = command(
+	z.literal(['polarflow', 'strava']),
+	async (provider) => {
+		const user = await getUser();
+		if (!(await enqueueActivityHistory(user.id, provider))) {
+			return error(HttpStatusCode.CONFLICT, 'Provider is not connected');
+		}
+	}
+);
+
+export const deleteImportedActivities = command(
+	z.literal(['polarflow', 'strava']),
+	async (provider) => {
+		const user = await getUser();
+		return deleteActivityHistory(user.id, provider);
+	}
+);
 
 export const disconnectProvider = command(z.literal(['polarflow', 'strava']), async (provider) => {
 	const user = await getUser();

@@ -1,173 +1,495 @@
 <script lang="ts">
-	import { dashboard_view, DASHBOARD_VIEW } from './client/dashboard.svelte.js';
-	import ExternalLink from './icons/ExternalLink.svelte';
+	import { invalidate, invalidateAll } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
+	import { flushSync, tick } from 'svelte';
 	import polarflowLogo from './brands/polar_flow.svg';
 	import stravaLogo from './brands/strava.svg';
-	import { resolve } from '$app/paths';
-	import type { OAuthProvider } from './server/oauth_connection';
-	import { page } from '$app/state';
-	import { disconnectProvider } from './functions/oauth.remote';
+	import {
+		deleteImportedActivities,
+		disconnectProvider,
+		resyncActivityHistory
+	} from './functions/oauth.remote';
 	import CloseIcon from './icons/CloseIcon.svelte';
-	import { toast } from './client/toast.svelte';
-	import { invalidateAll } from '$app/navigation';
-	import { onMount } from 'svelte';
+	import ExternalLink from './icons/ExternalLink.svelte';
 	import InfoDismissible from './InfoDismissible.svelte';
-	import polarflow from '#lib/client/polarflow.js';
-	import strava from '#lib/client/strava.js';
+	import type { getOauthConnections, OAuthProvider } from './server/oauth_connection';
+	import { ACTIVITY_RECORD_TYPE } from './shared/types';
 
-	let oauth_success = $state('');
-	onMount(() => {
-		const url = new URL(window.location.toString());
-		const oauth_success_search = url.searchParams.get('oauth_success');
-		if (oauth_success_search && ['polarflow', 'strava'].includes(oauth_success_search)) {
-			oauth_success = oauth_success_search;
-			dashboard_view.set(DASHBOARD_VIEW.SETTINGS);
-			url.searchParams.delete('oauth_success');
-			history.pushState(null, '', url);
-		}
+	const { oauthError, active }: { oauthError: string; active: boolean } = $props();
+	const connections: Awaited<ReturnType<typeof getOauthConnections>> = $derived(
+		page.data.oauth_connections ?? []
+	);
+	const providers = [
+		{ id: 'polarflow', name: 'Polar Flow', logo: polarflowLogo },
+		{ id: 'strava', name: 'Strava', logo: stravaLogo }
+	] as const;
+	let managing = $state<OAuthProvider | null>(null);
+	let disconnecting = $state<OAuthProvider | null>(null);
+	let disconnectResult = $state<Partial<Record<OAuthProvider, 'success' | 'error'>>>({});
+	let confirmingDelete = $state<OAuthProvider | null>(null);
+	let syncState = $state<Record<OAuthProvider, 'idle' | 'submitting' | 'queued' | 'error'>>({
+		polarflow: 'idle',
+		strava: 'idle'
+	});
+	let deleteState = $state<Record<OAuthProvider, number | 'deleting' | 'error' | null>>({
+		polarflow: null,
+		strava: null
 	});
 
 	$effect(() => {
-		if (dashboard_view.value !== DASHBOARD_VIEW.SETTINGS) {
-			oauth_success = '';
+		if (!active) {
+			confirmingDelete = null;
+		} else if (managing) {
+			void invalidate('app:user-record-counts');
 		}
 	});
 
-	let polar_connection = $derived(
-		page.data.oauth_connections.find(
-			(conn: { provider: OAuthProvider }) => conn.provider === 'polarflow'
-		)
-	);
-	let strava_connection = $derived(
-		page.data.oauth_connections.find(
-			(conn: { provider: OAuthProvider }) => conn.provider === 'strava'
-		)
-	);
-
-	let polarUser = $derived.by(() => {
-		if (!polar_connection) {
-			return { primary: '', secondary: '' };
+	async function syncHistory(provider: OAuthProvider) {
+		confirmingDelete = null;
+		deleteState[provider] = null;
+		syncState[provider] = 'submitting';
+		try {
+			await resyncActivityHistory(provider);
+			syncState[provider] = 'queued';
+		} catch (error) {
+			console.error(error);
+			syncState[provider] = 'error';
 		}
+	}
 
-		return polarflow.profileToBasic(polar_connection.externalAccountInfo);
-	});
+	function setDeleteConfirmation(provider: OAuthProvider | null, trigger: HTMLElement) {
+		const action = trigger.closest('.delete-action');
+		flushSync(() => (confirmingDelete = provider));
+		action?.querySelector('button')?.focus({ preventScroll: true });
+	}
 
-	let stravaUser = $derived.by(() => {
-		if (!strava_connection) {
-			return { primary: '', secondary: '' };
+	function cancelDeleteOnEscape(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
+		if (event.key !== 'Escape') return;
+		event.preventDefault();
+		setDeleteConfirmation(null, event.currentTarget);
+	}
+
+	async function deleteActivities(provider: OAuthProvider, trigger: HTMLButtonElement) {
+		const action = trigger.closest('.delete-action');
+		const manage = trigger.closest('.manage');
+		confirmingDelete = null;
+		deleteState[provider] = 'deleting';
+		try {
+			const deleted = await deleteImportedActivities(provider);
+			await invalidate('app:user-record-counts').catch(console.error);
+			deleteState[provider] = deleted;
+			syncState[provider] = 'idle';
+		} catch (error) {
+			console.error(error);
+			deleteState[provider] = 'error';
+		} finally {
+			await tick();
+			if (
+				active &&
+				managing === provider &&
+				(document.activeElement === document.body ||
+					document.activeElement === manage?.closest('dialog'))
+			) {
+				const next = action?.isConnected
+					? action.querySelector('button')
+					: manage?.querySelector('button');
+				next?.focus({ preventScroll: true });
+			}
 		}
+	}
 
-		return strava.profileToBasic(strava_connection.externalAccountInfo);
-	});
+	async function disconnect(provider: OAuthProvider, name: string) {
+		confirmingDelete = null;
+		if (!confirm(`Disconnect ${name}? Activities already imported will be kept.`)) return;
+		disconnecting = provider;
+		delete disconnectResult[provider];
+		try {
+			await disconnectProvider(provider);
+			syncState[provider] = 'idle';
+			deleteState[provider] = null;
+			if (managing === provider) managing = null;
+			await invalidateAll();
+			disconnectResult[provider] = 'success';
+		} catch (error) {
+			console.error(error);
+			disconnectResult[provider] = 'error';
+		} finally {
+			disconnecting = null;
+		}
+	}
 </script>
 
-<section class="account-connections">
-	<h3>connect accounts</h3>
-	<InfoDismissible title={`${oauth_success} connection successful!`} show={!!oauth_success} />
-	<img src={polarflowLogo} alt="" />
-	{#if polar_connection}
-		<div class="account">
-			<p>{polarUser.primary}<br />{polarUser.secondary}</p>
-			<button
-				class="btn-secondary btn-icon"
-				aria-label="disconnect polarflow"
-				onclick={async () => {
-					try {
-						await disconnectProvider('polarflow');
-						await invalidateAll();
-					} catch (error) {
-						console.error(error);
-						toast.add('Something went wrong!');
-					}
-				}}
-			>
-				<CloseIcon />
-			</button>
-		</div>
-	{:else}
-		<a
-			aria-label="connect polarflow"
-			class="btn btn-secondary btn-icon"
-			href={resolve('oauth/polarflow/authorize')}
-		>
-			<ExternalLink />
-		</a>
-	{/if}
-	<img src={stravaLogo} alt="" />
-	{#if strava_connection}
-		<div class="account">
-			<p>
-				{stravaUser.primary}{#if stravaUser.secondary}<br />{stravaUser.secondary}{/if}
-			</p>
-			<button
-				class="btn-secondary btn-icon"
-				aria-label="disconnect strava"
-				onclick={async () => {
-					try {
-						await disconnectProvider('strava');
-						await invalidateAll();
-					} catch (error) {
-						console.error(error);
-						toast.add('Something went wrong!');
-					}
-				}}
-			>
-				<CloseIcon />
-			</button>
-		</div>
-	{:else}
-		<a
-			aria-label="connect strava"
-			class="btn btn-secondary btn-icon"
-			href={resolve('oauth/strava/authorize')}
-		>
-			<ExternalLink />
-		</a>
-	{/if}
+<section class="connections" aria-label="Activity integrations">
+	{#each providers as { id, name, logo } (id)}
+		{@const connection = connections.find((conn) => conn.provider === id)}
+		{@const canDelete = (page.data.user_record_counts?.[ACTIVITY_RECORD_TYPE[id]] ?? 0) > 0}
+		<section class="provider" aria-labelledby={`integration-title-${id}`}>
+			<div class="summary">
+				<div>
+					<h3 id={`integration-title-${id}`}><img src={logo} alt={name} /></h3>
+					<p class="connection-status">
+						<span class:connected={!!connection} class="status-dot" aria-hidden="true"></span>
+						<span class:connected-label={!!connection}>
+							{connection ? 'connected' : 'not connected'}
+						</span>
+						{#if connection?.accountName}
+							<span class="account-name">{connection.accountName}</span>
+						{/if}
+					</p>
+				</div>
+				{#if connection}
+					<button
+						class="btn-secondary"
+						aria-label={`manage ${name}`}
+						aria-expanded={managing === id}
+						aria-controls={`integration-settings-${id}`}
+						onclick={() => {
+							confirmingDelete = null;
+							managing = managing === id ? null : id;
+						}}
+					>
+						manage <span aria-hidden="true">{managing === id ? '−' : '+'}</span>
+					</button>
+				{:else}
+					<a
+						class="btn btn-secondary"
+						aria-label={`connect ${name} (opens in a new tab)`}
+						href={resolve(`oauth/${id}/authorize`)}
+						target="_blank"
+						rel="noopener"
+					>
+						connect <span class="external-icon" aria-hidden="true"><ExternalLink /></span>
+					</a>
+				{/if}
+				{#if !connection && disconnectResult[id] === 'success'}
+					<div class="feedback">
+						<InfoDismissible title={`${name} disconnected. Imported activities were kept.`} show />
+					</div>
+				{:else if oauthError === id}
+					<div class="feedback">
+						<InfoDismissible title={`Could not connect to ${name}. Try again.`} type="error" show />
+					</div>
+				{/if}
+			</div>
+			{#if connection}
+				<div class="manage" id={`integration-settings-${id}`} hidden={managing !== id}>
+					<div class="setting">
+						<div>
+							<h4>activity history</h4>
+							<p>Import all available activities in the background.</p>
+						</div>
+						<button
+							class="btn-secondary"
+							aria-label={`sync ${name} activity history`}
+							disabled={syncState[id] === 'submitting' ||
+								disconnecting === id ||
+								deleteState[id] === 'deleting'}
+							onclick={() => syncHistory(id)}
+						>
+							{syncState[id] === 'submitting' ? 'queuing…' : 'sync history'}
+						</button>
+						{#if syncState[id] === 'queued' || syncState[id] === 'error'}
+							<div class="feedback">
+								<InfoDismissible
+									title={syncState[id] === 'queued'
+										? 'Your activity history will sync in the background.'
+										: 'Could not start history sync. Try again.'}
+									type={syncState[id] === 'error' ? 'error' : 'success'}
+									show
+								/>
+							</div>
+						{/if}
+					</div>
+					<div class="setting">
+						<div>
+							<h4>connection</h4>
+							<p>Previously imported activities are kept.</p>
+						</div>
+						<button
+							class="btn-secondary"
+							aria-label={`disconnect ${name}`}
+							disabled={disconnecting !== null ||
+								syncState[id] === 'submitting' ||
+								deleteState[id] === 'deleting'}
+							onclick={() => disconnect(id, name)}
+						>
+							{disconnecting === id ? 'disconnecting…' : 'disconnect'}
+						</button>
+						{#if disconnectResult[id] === 'error'}
+							<div class="feedback">
+								<InfoDismissible
+									title={`Could not disconnect ${name}. Try again.`}
+									type="error"
+									show
+								/>
+							</div>
+						{/if}
+					</div>
+					{#if canDelete || deleteState[id] !== null}
+						<div class="setting">
+							{#if canDelete || deleteState[id] === 'deleting'}
+								<div>
+									<h4>delete activities</h4>
+									<p>Remove activities here. They will not be deleted on {name}.</p>
+								</div>
+								<div class="delete-action">
+									{#if confirmingDelete === id}
+										<div
+											class="delete-confirmation"
+											role="group"
+											aria-label={`Confirm deletion of all activities imported from ${name}`}
+										>
+											<button
+												class="btn-secondary btn-icon"
+												aria-label={`cancel deletion of ${name} activities`}
+												onclick={(event) => setDeleteConfirmation(null, event.currentTarget)}
+												onkeydown={cancelDeleteOnEscape}
+											>
+												<span aria-hidden="true"><CloseIcon /></span>
+											</button>
+											<button
+												class="btn-danger btn-icon"
+												aria-label={`confirm deletion of all ${name} activities`}
+												onclick={(event) => deleteActivities(id, event.currentTarget)}
+												onkeydown={cancelDeleteOnEscape}
+											>
+												<svg
+													aria-hidden="true"
+													width="24"
+													height="24"
+													viewBox="0 0 24 24"
+													fill="none"
+													stroke="currentColor"
+													stroke-width="2"
+													stroke-linecap="round"
+													stroke-linejoin="round"
+												>
+													<path d="m5 12 4 4 10-10" />
+												</svg>
+											</button>
+										</div>
+									{:else}
+										<button
+											class="btn-danger"
+											aria-label={`delete activities imported from ${name}`}
+											disabled={deleteState[id] === 'deleting' ||
+												syncState[id] === 'submitting' ||
+												disconnecting === id}
+											onclick={(event) => setDeleteConfirmation(id, event.currentTarget)}
+										>
+											{deleteState[id] === 'deleting' ? 'deleting…' : 'delete activities'}
+										</button>
+									{/if}
+								</div>
+							{/if}
+							{#if deleteState[id] === 'error' || typeof deleteState[id] === 'number'}
+								<div class="feedback">
+									<InfoDismissible
+										title={deleteState[id] === 'error'
+											? 'Could not delete activities. Try again.'
+											: deleteState[id] === 0
+												? 'No imported activities to delete.'
+												: `Deleted ${deleteState[id]} ${deleteState[id] === 1 ? 'activity' : 'activities'}.`}
+										type={deleteState[id] === 'error' ? 'error' : 'success'}
+										show
+									/>
+								</div>
+							{/if}
+						</div>
+					{/if}
+				</div>
+			{/if}
+		</section>
+	{/each}
 </section>
 
 <style>
-	section {
+	.connections {
 		display: grid;
-		grid-template-columns: 2fr 1.75fr;
-		flex-direction: column;
-		row-gap: 1rem;
+		gap: 0.75rem;
+	}
+
+	.provider {
+		border: 1px solid var(--blue);
+	}
+
+	.summary,
+	.setting {
 		align-items: center;
+		gap: 0.625rem 1rem;
+		padding: 0.875rem;
+	}
 
-		& h3 {
-			grid-column: span 2;
-			margin-top: 1rem;
-			margin-bottom: 0rem;
+	.summary {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		column-gap: 0.5rem;
+	}
+
+	.setting {
+		--min-action-width: min(7rem, 48%);
+		display: grid;
+		grid-template-columns:
+			minmax(min(16rem, 100% - var(--min-action-width) - 1rem), 1fr)
+			minmax(var(--min-action-width), 11rem);
+	}
+
+	.setting > div > p {
+		max-inline-size: 34ch;
+	}
+
+	.setting h4,
+	.setting button {
+		overflow-wrap: anywhere;
+	}
+
+	.setting button {
+		padding-inline: 0.625rem;
+	}
+
+	.delete-action > button {
+		inline-size: 100%;
+	}
+
+	.delete-confirmation {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 0.375rem;
+	}
+
+	.delete-confirmation button {
+		padding-inline: 0;
+	}
+
+	.delete-confirmation .btn-danger {
+		color: var(--blue);
+	}
+
+	.delete-confirmation .btn-danger:hover {
+		border-color: var(--blue);
+	}
+
+	h3,
+	h4,
+	p {
+		margin: 0;
+	}
+
+	h3 img {
+		display: block;
+		width: auto;
+		height: 1.5rem;
+		max-width: 100%;
+		object-fit: contain;
+		object-position: left;
+	}
+
+	.connection-status {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.2rem 0.375rem;
+		margin-top: 0.5rem;
+		font-size: 13px;
+	}
+
+	.status-dot {
+		width: 0.5rem;
+		height: 0.5rem;
+		border: 1px solid var(--blue);
+	}
+
+	.status-dot.connected {
+		background: var(--green);
+	}
+
+	.account-name {
+		border-inline-start: 1px solid var(--blue);
+		padding-inline-start: 0.375rem;
+		overflow-wrap: anywhere;
+	}
+
+	@media (max-width: 480px) {
+		.connected-label {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
 		}
 
-		& > :global(p) {
-			grid-column: span 2;
+		.account-name {
+			border-inline-start: 0;
+			padding-inline-start: 0;
 		}
 
-		& > img {
-			width: 70%;
-			max-height: 50px;
-			object-fit: contain;
-			object-position: left;
+		.setting {
+			grid-template-columns: minmax(0, 1fr);
 		}
 
-		& > a {
-			margin-left: auto;
-			place-self: center;
+		.setting > button,
+		.delete-action {
+			justify-self: start;
+			inline-size: min(11rem, 100%);
 		}
+	}
 
-		& .account {
-			display: flex;
-			flex-direction: row;
-			justify-content: space-between;
-			align-items: center;
-			column-gap: 1rem;
-			width: 100%;
+	.manage {
+		background: var(--offwhite);
+		border-top: 1px solid var(--blue);
+	}
 
-			& p {
-				text-transform: uppercase;
-				font-size: 12px;
-			}
-		}
+	.setting + .setting {
+		border-top: 1px solid var(--blue);
+	}
+
+	.setting p {
+		margin-top: 0.25rem;
+		font-size: 13px;
+	}
+
+	.feedback {
+		grid-column: 1 / -1;
+		min-inline-size: 0;
+	}
+
+	.feedback:empty,
+	.setting:has(> .feedback:only-child:empty) {
+		display: none;
+	}
+
+	button,
+	a.btn {
+		min-height: 44px;
+	}
+
+	.summary > button,
+	.summary > a {
+		font-size: 13px;
+	}
+
+	a.btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.375rem;
+		box-sizing: border-box;
+		background: transparent;
+		color: var(--blue);
+	}
+
+	.external-icon {
+		display: flex;
+	}
+
+	.external-icon :global(svg) {
+		width: 1em;
+		height: 1em;
+	}
+
+	a.btn:hover {
+		background: var(--blue);
+		color: var(--offwhite);
 	}
 </style>

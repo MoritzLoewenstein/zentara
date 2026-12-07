@@ -5,9 +5,11 @@
 	import { enhance } from '$app/forms';
 	import { PUBLIC_APP_NAMESPACE } from '$app/env/public';
 	import { page } from '$app/state';
-	import HttpStatusCode from './shared/HttpStatusCode';
 
 	const { recovery_codes, recovery_code_count, with_creation = false } = $props();
+	const validationError = $derived(
+		page.form?.code === 'recovery_codes_validation' ? page.form.message : null
+	);
 </script>
 
 <section class="recovery-codes">
@@ -21,10 +23,10 @@
 		You have {recovery_code_count} account recovery codes left.
 	</p>
 
-	{#if with_creation && (page.form === null || (page.status !== HttpStatusCode.OK && page.form.code === 'recovery_codes_validation'))}
+	{#if with_creation && recovery_codes.length === 0}
 		<form action="?/recovery_codes" method="post" use:enhance>
-			{#if page.status != HttpStatusCode.OK}
-				<p class="notice-validation">{page.form.message}</p>
+			{#if validationError}
+				<p class="notice-validation">{validationError}</p>
 			{/if}
 			<label>
 				password

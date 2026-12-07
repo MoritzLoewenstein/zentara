@@ -72,53 +72,26 @@ export async function updateOauthConnection(
 	provider: OAuthProvider,
 	access_token: string,
 	refresh_token: string,
-	expires_in: number
+	expires_in: number,
+	account: { id: string; profile: JsonObject } | { previousRefreshToken: string }
 ): Promise<void> {
 	// expiration as unix with 60s buffer
-	const expiresAt = Math.floor(Date.now() / 1000) + expires_in - 60;
-	const expiresAtDate = new Date(expiresAt * 1000);
-	await prisma.oAuthConnection.upsert({
-		select: { userId: true },
-		where: {
-			userId_provider: {
-				userId: user_id,
-				provider
-			}
-		},
-		update: {
-			accessToken: access_token,
-			refreshToken: refresh_token,
-			expiresAt: expiresAtDate
-		},
-		create: {
-			userId: user_id,
-			provider,
-			accessToken: access_token,
-			refreshToken: refresh_token,
-			expiresAt: expiresAtDate
-		}
-	});
-}
-
-export async function updateOauthAccountInfo(
-	user_id: string,
-	provider: OAuthProvider,
-	external_account_info: JsonObject,
-	external_account_id?: string
-): Promise<void> {
-	await prisma.oAuthConnection.update({
-		select: { userId: true },
-		where: {
-			userId_provider: {
-				userId: user_id,
-				provider: provider
-			}
-		},
-		data: {
-			externalAccountInfo: external_account_info,
-			externalAccountId: external_account_id ?? undefined
-		}
-	});
+	const tokens = {
+		accessToken: access_token,
+		refreshToken: refresh_token,
+		expiresAt: new Date((Math.floor(Date.now() / 1000) + expires_in - 60) * 1000)
+	};
+	if ('previousRefreshToken' in account) {
+		await prisma.oAuthConnection.updateMany({
+			where: { userId: user_id, provider, refreshToken: account.previousRefreshToken },
+			data: tokens
+		});
+	} else {
+		await prisma.oAuthConnection.update({
+			where: { userId_provider: { userId: user_id, provider } },
+			data: { ...tokens, externalAccountId: account.id, externalAccountInfo: account.profile }
+		});
+	}
 }
 
 export async function getAccessToken(
@@ -158,7 +131,7 @@ export async function getRefreshToken(
 	return connection?.refreshToken || null;
 }
 
-export async function getOauthConnections(user_id: string): Promise<unknown> {
+export async function getOauthConnections(user_id: string) {
 	const connections = await prisma.oAuthConnection.findMany({
 		where: {
 			userId: user_id,
@@ -174,7 +147,24 @@ export async function getOauthConnections(user_id: string): Promise<unknown> {
 			externalAccountInfo: true
 		}
 	});
-	return connections;
+	return connections.map(({ provider, externalAccountInfo }) => {
+		const profile = externalAccountInfo as {
+			basicInfo?: { firstName?: string; lastName?: string };
+			firstname?: string;
+			lastname?: string;
+		} | null;
+		const parts =
+			provider === 'polarflow'
+				? [profile?.basicInfo?.firstName, profile?.basicInfo?.lastName]
+				: [profile?.firstname, profile?.lastname];
+		return {
+			provider,
+			accountName: parts
+				.filter((part) => typeof part === 'string')
+				.join(' ')
+				.trim()
+		};
+	});
 }
 
 export async function getOauthAccountId(

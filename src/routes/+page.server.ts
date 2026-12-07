@@ -25,8 +25,11 @@ import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
 import { getOauthConnections } from '#lib/server/oauth_connection.ts';
 import { db } from '#lib/server/db.ts';
 import { getUnauthorizedData } from '#lib/server/unauthorized.ts';
+import userRecord from '#lib/server/user_record.ts';
+import { getStravaActivities } from '#lib/server/activity_sync.ts';
 
-export const load: ServerLoad = async ({ cookies, url }) => {
+export const load: ServerLoad = async ({ cookies, url, depends }) => {
+	depends('app:user-record-counts');
 	const firstUser = await isFirstUser();
 	if (firstUser) {
 		return error(HttpStatusCode.UNAUTHORIZED, {
@@ -47,11 +50,20 @@ export const load: ServerLoad = async ({ cookies, url }) => {
 	}
 	await updateSession(session_id);
 	const recovery_codes = user.first_login ? await createRecoveryCodes(user.id) : [];
-	const [recovery_code_count, dashboard, user_invites, oauth_connections] = await Promise.all([
+	const [
+		recovery_code_count,
+		dashboard,
+		user_invites,
+		oauth_connections,
+		user_record_counts,
+		strava_activities
+	] = await Promise.all([
 		getRecoveryCodeCount(user.id),
 		getDashboard(user.id),
 		getUserInvites(user.id),
-		getOauthConnections(user.id)
+		getOauthConnections(user.id),
+		userRecord.getCountsByType(user.id),
+		getStravaActivities(user.id)
 	]);
 
 	return {
@@ -59,6 +71,8 @@ export const load: ServerLoad = async ({ cookies, url }) => {
 		dashboard,
 		user_invites,
 		oauth_connections,
+		user_record_counts,
+		strava_activities,
 		first_login: user.first_login,
 		recovery_codes,
 		recovery_code_count

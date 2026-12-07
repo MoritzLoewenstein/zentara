@@ -1,5 +1,5 @@
 import { prisma } from './db';
-import type { UserRecord } from '../../../generated/prisma/client';
+import type { Prisma, UserRecord } from '../../../generated/prisma/client';
 import { type JsonValue } from '@prisma/client/runtime/client';
 
 class UserRecordClass {
@@ -36,9 +36,10 @@ class UserRecordClass {
 		userId: string,
 		recordType: string,
 		externalId: string,
-		value: Exclude<JsonValue, null>
+		value: Exclude<JsonValue, null>,
+		client: Prisma.TransactionClient = prisma
 	): Promise<void> {
-		await prisma.userRecord.upsert({
+		await client.userRecord.upsert({
 			select: {
 				id: true
 			},
@@ -81,6 +82,15 @@ class UserRecordClass {
 		return rows;
 	}
 
+	async getCountsByType(userId: string): Promise<Partial<Record<string, number>>> {
+		const groups = await prisma.userRecord.groupBy({
+			by: ['recordType'],
+			where: { userId },
+			_count: { _all: true }
+		});
+		return Object.fromEntries(groups.map(({ recordType, _count }) => [recordType, _count._all]));
+	}
+
 	async deleteSingle(userId: string, id: string): Promise<void> {
 		// deleteMany: do not error if option does not exist
 		await prisma.userRecord.deleteMany({
@@ -91,13 +101,18 @@ class UserRecordClass {
 		});
 	}
 
-	async deleteByType(userId: string, recordType: string): Promise<void> {
-		await prisma.userRecord.deleteMany({
+	async deleteByType(
+		userId: string,
+		recordType: string,
+		client: Prisma.TransactionClient = prisma
+	): Promise<number> {
+		const { count } = await client.userRecord.deleteMany({
 			where: {
 				userId,
 				recordType
 			}
 		});
+		return count;
 	}
 }
 
