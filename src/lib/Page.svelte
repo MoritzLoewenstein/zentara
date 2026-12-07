@@ -21,7 +21,7 @@
 
 <style>
 	.page-item {
-		width: 100dvw;
+		width: 100%;
 		flex-shrink: 0;
 		padding: 0 var(--side-padding);
 		box-sizing: border-box;

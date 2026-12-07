@@ -6,9 +6,9 @@
 
 	let { children } = $props();
 
-	let clientwidth = $state(0);
 	let pagecount = $state(0);
 	let sliderEl = $state<HTMLDivElement>();
+	let visiblePageIndex = $state(0);
 	const PAGER_API = {
 		register: () => pagecount++,
 		unregister: () => pagecount--
@@ -16,9 +16,23 @@
 	setContext('PAGER_API', PAGER_API);
 
 	$effect(() => {
-		sliderEl?.scroll({
-			left: clientwidth * page_idx.value
-		});
+		const index = page_idx.value;
+		if (sliderEl) sliderEl.scroll({ left: sliderEl.clientWidth * index });
+	});
+
+	$effect(() => {
+		const slider = sliderEl;
+		const visiblePage = slider?.children[visiblePageIndex];
+		if (!slider || !visiblePage) return;
+
+		// Only the visible slide should determine how far the document can scroll.
+		const updateHeight = () => {
+			slider.style.blockSize = `${visiblePage.getBoundingClientRect().height}px`;
+		};
+		updateHeight();
+		const observer = new ResizeObserver(updateHeight);
+		observer.observe(visiblePage);
+		return () => observer.disconnect();
 	});
 
 	function handleKeydown(ev: KeyboardEvent) {
@@ -55,7 +69,13 @@
 
 <svelte:document onkeydown={handleKeydown} />
 <main>
-	<div class="slider" bind:clientWidth={clientwidth} bind:this={sliderEl}>
+	<div
+		class="slider"
+		bind:this={sliderEl}
+		onscroll={({ currentTarget }) => {
+			visiblePageIndex = Math.round(currentTarget.scrollLeft / currentTarget.clientWidth);
+		}}
+	>
 		{@render children?.()}
 	</div>
 
@@ -94,8 +114,10 @@
 		& > .slider {
 			display: flex;
 			flex-direction: row;
+			align-items: start;
 			transition: transform 0.4s ease-out;
 			overflow-x: scroll;
+			overflow-y: hidden;
 			scroll-snap-type: x mandatory;
 			scrollbar-width: none;
 			scroll-behavior: smooth;

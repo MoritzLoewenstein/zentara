@@ -65,14 +65,12 @@
 <style>
 	ul {
 		margin: 0;
-		padding: 0;
+		/* Keep the final row clear of the fixed page controls. */
+		padding: 0 0 4rem;
 		list-style: none;
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
 		gap: 1.5rem;
-		/* Leave room below the scrollable grid for the fixed page controls. */
-		max-block-size: max(14rem, calc(100dvh - 17rem));
-		overflow-y: auto;
 	}
 
 	li {
