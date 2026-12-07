@@ -56,6 +56,7 @@
 <style>
 	dialog {
 		position: fixed;
+		z-index: 1;
 		right: var(--side-padding);
 		bottom: 2rem;
 		margin-right: 0;
