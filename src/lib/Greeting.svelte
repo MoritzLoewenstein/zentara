@@ -91,7 +91,7 @@
 		display: flex;
 		flex-direction: row;
 		column-gap: 1rem;
-		height: 2.5rem;
+		min-height: 2.5rem;
 		box-sizing: border-box;
 	}
 

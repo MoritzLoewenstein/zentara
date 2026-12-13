@@ -10,8 +10,10 @@ import {
 	STRAVA_ACTIVITY_JOB,
 	deleteActivityHistory,
 	enqueueActivityHistory,
+	getActivities,
 	importActivityHistory,
-	importStravaActivity
+	importStravaActivity,
+	pollPolarActivities
 } from '../src/lib/server/activity_sync';
 
 vi.mock('$app/env', () => ({ dev: false }));
@@ -276,6 +278,62 @@ it('imports all Strava pages and updates the same activity IDs on a history resy
 	);
 });
 
+it('polls each connected Polar account once for seven local days across the clock change', async () => {
+	vi.setSystemTime(new Date('2026-03-30T22:10:00.123Z'));
+	for (const id of ['numeric', 'email', 'pending']) {
+		await prisma.user.create({
+			data: {
+				id,
+				email: `${id}@example.test`,
+				password: 'test',
+				oauthConnections: {
+					create: {
+						provider: 'polarflow',
+						externalAccountId: id === 'numeric' ? '475' : `${id}@example.test`,
+						accessToken: id,
+						refreshToken: id === 'pending' ? null : 'refresh',
+						expiresAt: new Date(Date.now() + 3600000)
+					}
+				}
+			}
+		});
+	}
+	const fetchSessions = vi.fn(async (url: URL, init: RequestInit) => {
+		const token = new Headers(init.headers).get('authorization');
+		return Response.json({
+			trainingSessions: [
+				{
+					identifier: { id: token === 'Bearer numeric' ? 'session-a' : 'session-b' },
+					startTime: '2026-03-25T09:00:00Z'
+				}
+			]
+		});
+	});
+	vi.stubGlobal('fetch', fetchSessions);
+	await pollPolarActivities();
+	await pollPolarActivities();
+	expect(await prisma.queueJob.count()).toBe(2);
+	queue.start(handlers);
+	const drained = () =>
+		vi.waitFor(async () => expect(await prisma.queueJob.count()).toBe(0), { timeout: 3000 });
+	await drained();
+	expect(fetchSessions).toHaveBeenCalledTimes(2);
+	for (const [url] of fetchSessions.mock.calls) {
+		expect(url.pathname).toBe('/v4/data/training-sessions/list');
+		expect(url.searchParams.get('from')).toBe('2026-03-24T00:10:00');
+		expect(url.searchParams.get('to')).toBe('2026-03-31T00:10:00');
+	}
+	expect(await getActivities('numeric')).toMatchObject([{ polarId: 'session-a' }]);
+	expect(await getActivities('email')).toMatchObject([{ polarId: 'session-b' }]);
+	await pollPolarActivities();
+	expect(await deleteActivityHistory('numeric', 'polarflow')).toBe(1);
+	expect(await prisma.queueJob.count()).toBe(1);
+	await pollPolarActivities();
+	await drained();
+	expect(await getActivities('numeric')).toEqual([]);
+	expect(await getActivities('email')).toHaveLength(1);
+});
+
 it('imports an older Polar session across empty windows without skipping or repeating dates', async () => {
 	await prisma.user.create({
 		data: { id: 'user-2', email: 'polar@example.test', password: 'test-password' }
@@ -295,13 +353,24 @@ it('imports an older Polar session across empty windows without skipping or repe
 	vi.stubGlobal('fetch', async (url: URL) => {
 		expect(url.pathname).toBe('/v4/data/training-sessions/list');
 		expect(url.searchParams.has('features')).toBe(false);
-		const from = Date.parse(url.searchParams.get('from')!);
-		const to = Date.parse(url.searchParams.get('to')!);
+		const localTime = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/;
+		expect(url.searchParams.get('from')).toMatch(localTime);
+		expect(url.searchParams.get('to')).toMatch(localTime);
+		const from = Date.parse(url.searchParams.get('from') + 'Z');
+		const to = Date.parse(url.searchParams.get('to') + 'Z');
 		windows.push({ from, to });
 		const found = from <= Date.parse(historical) && Date.parse(historical) < to;
 		return Response.json({
 			trainingSessions: found
-				? [{ identifier: { id: 'old-session' }, name: 'Old Polar workout', startTime: historical }]
+				? [
+						{
+							identifier: { id: 'old-session' },
+							name: 'Old Polar workout',
+							startTime: '2015-02-03T16:00:00',
+							timezoneOffsetMinutes: 60,
+							distanceMeters: null
+						}
+					]
 				: []
 		});
 	});
@@ -330,6 +399,49 @@ it('imports an older Polar session across empty windows without skipping or repe
 		const next = windows[i + 1];
 		if (next) expect(next.to).toBe(from);
 	}
+});
+
+it('combines only unique cross-provider matches and keeps activities without routes', async () => {
+	const userId = 'overview';
+	await prisma.user.create({
+		data: { id: userId, email: 'overview@example.test', password: 'test' }
+	});
+	const run = { startedAt: '2026-03-01T07:00:00.000Z', sport: 'Run', distanceMeters: 5000 };
+	const polar = {
+		userId,
+		recordType: 'polar.activity.v1',
+		externalId: 'polar-run',
+		value: {
+			...run,
+			sport: 'RUNNING',
+			startedAt: '2026-03-01T07:00:28.000Z',
+			durationSeconds: 1500
+		}
+	};
+	await prisma.userRecord.createMany({
+		data: [
+			polar,
+			{
+				userId,
+				recordType: 'strava.activity.v1',
+				externalId: '123',
+				value: { ...run, routePolyline: 'route' }
+			},
+			{ ...polar, externalId: 'different', value: { ...run, distanceMeters: 8000 } },
+			{ ...polar, externalId: 'unknown', value: { name: 'Indoor' } }
+		]
+	});
+	expect(await getActivities(userId)).toHaveLength(3);
+	expect(await getActivities(userId)).toContainEqual(
+		expect.objectContaining({
+			stravaId: '123',
+			polarId: 'polar-run',
+			routePolyline: 'route',
+			durationSeconds: 1500
+		})
+	);
+	await prisma.userRecord.create({ data: { ...polar, externalId: 'ambiguous' } });
+	expect(await getActivities(userId)).toHaveLength(5);
 });
 
 it('deletes only the requested activity history and ignores a cancelled import response', async () => {

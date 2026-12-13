@@ -26,7 +26,7 @@ import { getOauthConnections } from '#lib/server/oauth_connection.ts';
 import { db } from '#lib/server/db.ts';
 import { getUnauthorizedData } from '#lib/server/unauthorized.ts';
 import userRecord from '#lib/server/user_record.ts';
-import { getStravaActivities } from '#lib/server/activity_sync.ts';
+import { getActivities } from '#lib/server/activity_sync.ts';
 
 export const load: ServerLoad = async ({ cookies, url, depends }) => {
 	depends('app:user-record-counts');
@@ -56,14 +56,14 @@ export const load: ServerLoad = async ({ cookies, url, depends }) => {
 		user_invites,
 		oauth_connections,
 		user_record_counts,
-		strava_activities
+		activities
 	] = await Promise.all([
 		getRecoveryCodeCount(user.id),
 		getDashboard(user.id),
 		getUserInvites(user.id),
 		getOauthConnections(user.id),
 		userRecord.getCountsByType(user.id),
-		getStravaActivities(user.id)
+		getActivities(user.id)
 	]);
 
 	return {
@@ -72,7 +72,7 @@ export const load: ServerLoad = async ({ cookies, url, depends }) => {
 		user_invites,
 		oauth_connections,
 		user_record_counts,
-		strava_activities,
+		activities,
 		first_login: user.first_login,
 		recovery_codes,
 		recovery_code_count

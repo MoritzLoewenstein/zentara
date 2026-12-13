@@ -10,15 +10,11 @@ import {
 import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
 import { dev } from '$app/env';
 import type { JsonObject } from '@prisma/client/runtime/client';
-import { createHmac, timingSafeEqual } from 'node:crypto';
-import option from './option';
 import { ACTIVITY_RECORD_TYPE, type PolarFlowProfile } from '#lib/shared/types.ts';
 import type { RouteId } from '$app/types';
 
-const POLARFLOW_WEBHOOK_SECRET_KEY = 'polarflow.webhook.signature_secret';
-const HISTORY_WINDOW_MS = 90 * 24 * 60 * 60 * 1_000;
 // AccessLink requires bounds. Start before Polar's online training services, including legacy imports.
-const HISTORY_START_MS = Date.UTC(2000, 0, 1);
+const HISTORY_START = Temporal.PlainDateTime.from('2000-01-01T00:00:00');
 
 class PolarFlow {
 	readonly recordType = ACTIVITY_RECORD_TYPE.polarflow;
@@ -29,21 +25,6 @@ class PolarFlow {
 			return `https://redir.monilo.org/http://localhost:5173${route}`;
 		}
 		return ORIGIN + route;
-	}
-
-	#getWebhookCallbackUrl(): string {
-		const route: RouteId = '/api/webhook/polarflow';
-		return ORIGIN + route;
-	}
-
-	#getBasicAuthHeader(): string {
-		return (
-			'Basic ' + Buffer.from(`${POLARFLOW_CLIENT_ID}:${POLARFLOW_CLIENT_SECRET}`).toString('base64')
-		);
-	}
-
-	async init(): Promise<void> {
-		await this.#registerWebhook();
 	}
 
 	async getAuthUrl(user_id: string): Promise<string> {
@@ -190,121 +171,27 @@ class PolarFlow {
 		return profile?.basicInfo?.email ? profile : null;
 	}
 
-	/**
-	 * Register the app-level Polar AccessLink webhook. Only a single webhook
-	 * is allowed per client application.
-	 * https://www.polar.com/accesslink-api/#webhooks
-	 *
-	 * On creation Polar returns a `signature_secret_key` that is required to
-	 * verify incoming webhook payloads. This key cannot be retrieved later,
-	 * so it is persisted in the Option store.
-	 */
-	async #registerWebhook(): Promise<void> {
-		if (dev) {
-			console.info('polarflow: skipping webhook registration in dev');
-			return;
-		}
-		if (!POLARFLOW_CLIENT_ID || !POLARFLOW_CLIENT_SECRET || !ORIGIN) {
-			console.warn('polarflow: missing env, skipping webhook registration');
-			return;
-		}
-
-		const callback_url = this.#getWebhookCallbackUrl();
-		try {
-			const getRes = await fetch('https://www.polaraccesslink.com/v3/webhooks', {
-				headers: {
-					Accept: 'application/json',
-					Authorization: this.#getBasicAuthHeader()
-				}
-			});
-
-			if (getRes.ok) {
-				const body = await getRes.json();
-				const webhooks: Array<{ id: string; url: string }> = Array.isArray(body?.data)
-					? body.data
-					: [];
-				const haveSecret = (await option.get(POLARFLOW_WEBHOOK_SECRET_KEY)) !== null;
-				const exactMatch = webhooks.find((w) => w.url === callback_url);
-				if (exactMatch && haveSecret) {
-					console.info('polarflow: webhook already registered, id=', exactMatch.id);
-					return;
-				}
-
-				for (const hook of webhooks) {
-					console.warn('polarflow: deleting existing webhook to recreate', hook.url, hook.id);
-					await fetch(`https://www.polaraccesslink.com/v3/webhooks/${hook.id}`, {
-						method: 'DELETE',
-						headers: { Authorization: this.#getBasicAuthHeader() }
-					});
-				}
-				await option.delete(POLARFLOW_WEBHOOK_SECRET_KEY);
-			} else if (getRes.status !== HttpStatusCode.NOT_FOUND) {
-				console.error('polarflow: failed to get webhook', getRes.status, await getRes.text());
-				return;
-			}
-
-			const createRes = await fetch('https://www.polaraccesslink.com/v3/webhooks', {
-				method: 'POST',
-				headers: {
-					Accept: 'application/json',
-					'Content-Type': 'application/json',
-					Authorization: this.#getBasicAuthHeader()
-				},
-				body: JSON.stringify({
-					events: ['EXERCISE'],
-					url: callback_url
-				})
-			});
-			if (!createRes.ok) {
-				console.error(
-					'polarflow: failed to register webhook',
-					createRes.status,
-					await createRes.text()
-				);
-				return;
-			}
-			const created = await createRes.json();
-			const signature_secret_key = created?.data?.signature_secret_key;
-			if (typeof signature_secret_key === 'string') {
-				await option.set(POLARFLOW_WEBHOOK_SECRET_KEY, signature_secret_key);
-			} else {
-				console.error('polarflow: webhook created but no signature_secret_key returned');
-			}
-			console.info('polarflow: webhook registered, id=', created?.data?.id);
-		} catch (err) {
-			console.error('polarflow: webhook registration error', err);
-		}
-	}
-
-	/**
-	 * Verify the HMAC-SHA256 signature of a webhook POST.
-	 * Signature is sent in the `Polar-Webhook-Signature` header as a hex digest
-	 * of the raw payload signed with the `signature_secret_key` issued at
-	 * webhook creation time (persisted in the Option store).
-	 */
-	async verifyWebhookSignature(signatureHeader: string | null, rawBody: string): Promise<boolean> {
-		if (!signatureHeader) {
-			return false;
-		}
-		const secret = await option.get(POLARFLOW_WEBHOOK_SECRET_KEY);
-		if (typeof secret !== 'string') {
-			return false;
-		}
-		const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
-		const a = Buffer.from(signatureHeader);
-		const b = Buffer.from(expected);
-		if (a.length !== b.length) return false;
-		return timingSafeEqual(a, b);
-	}
-
-	async *fetchActivities(user_id: string, until: Date): AsyncGenerator<JsonObject[]> {
+	async *fetchActivities(
+		user_id: string,
+		until: Date,
+		recent = false
+	): AsyncGenerator<JsonObject[]> {
 		const access_token = await this.#getAccessToken(user_id);
 		if (!access_token) throw new Error('Missing Polar Flow access token');
-		for (let to = until.getTime(); to > HISTORY_START_MS;) {
-			const from = Math.max(to - HISTORY_WINDOW_MS, HISTORY_START_MS);
+		// Polar accepts local wall times without an offset. Poll in the dashboard's
+		// timezone; the full history also covers today's sessions up to UTC+14.
+		let to = until
+			.toTemporalInstant()
+			.toZonedDateTimeISO(recent ? 'Europe/Berlin' : '+14:00')
+			.toPlainDateTime();
+		if (!recent) to = to.add({ seconds: 1 });
+		const start = recent ? to.subtract({ days: 7 }) : HISTORY_START;
+		while (Temporal.PlainDateTime.compare(to, start) > 0) {
+			const previous = to.subtract({ days: 90 });
+			const from = Temporal.PlainDateTime.compare(previous, start) < 0 ? start : previous;
 			const searchParams = new URLSearchParams({
-				from: new Date(from).toISOString(),
-				to: new Date(to).toISOString()
+				from: from.toString({ smallestUnit: 'second' }),
+				to: to.toString({ smallestUnit: 'second' })
 			});
 			const [success, response] = await this.#fetch<{ trainingSessions?: JsonObject[] }>(
 				access_token,
