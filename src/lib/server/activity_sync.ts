@@ -196,6 +196,7 @@ const storedActivity = z.object({
 	name: z.string().nullable().default(null),
 	durationSeconds: z.number().nullable().default(null),
 	startedAt: z.iso.datetime().nullable().default(null),
+	polarDate: z.iso.date().nullish(),
 	routePolyline: z.string().nullable().default(null),
 	sport: z.string().nullable().default(null),
 	distanceMeters: z.number().nullable().default(null)
@@ -249,6 +250,13 @@ export function pairActivities(records: ActivityRecord[]) {
 			const { data } = storedActivity.safeParse(value);
 			if (!data) return [];
 			const polar = recordType === polarflow.recordType;
+			// Older imports kept only the instant. Use the dashboard timezone for those.
+			if (polar && !data.polarDate && data.startedAt) {
+				data.polarDate = Temporal.Instant.from(data.startedAt)
+					.toZonedDateTimeISO('Europe/Berlin')
+					.toPlainDate()
+					.toString();
+			}
 			// AccessLink sport IDs are often numeric references, not display names.
 			if (polar && data.sport && /^\d+$/.test(data.sport)) data.sport = null;
 			return [
@@ -291,6 +299,7 @@ export function pairActivities(records: ActivityRecord[]) {
 			{
 				...activity,
 				polarId: polar.polarId,
+				polarDate: polar.polarDate,
 				polarRecordId: polar.id,
 				name: activity.name ?? polar.name,
 				sport: activity.sport ?? polar.sport,
@@ -381,44 +390,6 @@ export async function importStravaActivity(payload: JsonValue, jobId: string): P
 	if (written) notifyActivityChange(userId, { stravaId: activityId });
 }
 
-// Temporary: compare one known Flow URL with the raw session before parsing drops extra fields.
-function diagnosePolarId(sessionId: string, session: JsonValue) {
-	const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-	if (hash(sessionId) !== '5e0b22e1e815159c7330b186d77b1107bc58a7eda372867eb7b88c7390e4e2f1')
-		return;
-
-	const matchingFields: string[] = [];
-	const candidates: Record<string, string> = {};
-	function visit(value: JsonValue, path: string) {
-		if (Array.isArray(value)) {
-			value.forEach((item, i) => visit(item, `${path}[${i}]`));
-		} else if (value && typeof value === 'object') {
-			for (const [key, item] of Object.entries(value)) {
-				if (item !== undefined) visit(item, path ? `${path}.${key}` : key);
-			}
-		} else if (typeof value === 'string' || typeof value === 'number') {
-			const text = String(value);
-			if (
-				/^(externalIdentifier|exercises\[\d+\]\.identifier\.id)$/.test(path) &&
-				/^\d+$/.test(text)
-			) {
-				candidates[path] = text;
-			}
-			if (
-				text
-					.match(/\d+/g)
-					?.some(
-						(id) => hash(id) === '1a87b81b5f13e0aeda58bb8bc4a834217cef1649f0b8cbf2524284089cf5c576'
-					)
-			) {
-				matchingFields.push(path);
-			}
-		}
-	}
-	visit(session, '');
-	console.info('polarflow: ID diagnostic', JSON.stringify({ matchingFields, candidates }));
-}
-
 export async function importActivityHistory(payload: JsonValue, jobId: string): Promise<void> {
 	const { userId, provider, connection, until, recent } = payloadSchema.parse(payload);
 	if ((await connectionKey(prisma, userId, provider)) !== connection) return;
@@ -438,11 +409,11 @@ export async function importActivityHistory(payload: JsonValue, jobId: string): 
 		const records = activities.map((activity) => {
 			if (provider === 'strava') return stravaRecord(activity);
 			const data = polarActivity.parse(activity);
-			if (!recent) diagnosePolarId(data.identifier.id, activity);
 			return {
 				id: data.identifier.id,
 				value: {
 					startedAt: startedAt(data.startTime, data.timezoneOffsetMinutes ?? undefined),
+					polarDate: z.iso.date().safeParse(data.startTime?.slice(0, 10)).data ?? null,
 					name: data.name ?? null,
 					sport: data.sport?.id ?? null,
 					durationSeconds: data.durationMillis == null ? null : data.durationMillis / 1_000,

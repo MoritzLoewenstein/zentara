@@ -402,7 +402,7 @@ it('imports an older Polar session across empty windows without skipping or repe
 		}
 	});
 	const windows: { from: number; to: number }[] = [];
-	const historical = '2015-02-03T15:00:00Z';
+	const historical = '2015-02-03T00:30:00Z';
 	vi.stubGlobal('fetch', async (url: URL) => {
 		expect(url.pathname).toBe('/v4/data/training-sessions/list');
 		expect(url.searchParams.has('features')).toBe(false);
@@ -419,8 +419,8 @@ it('imports an older Polar session across empty windows without skipping or repe
 						{
 							identifier: { id: 'old-session' },
 							name: 'Old Polar workout',
-							startTime: '2015-02-03T16:00:00',
-							timezoneOffsetMinutes: 60,
+							startTime: '2015-02-03T00:30:00',
+							timezoneOffsetMinutes: 180,
 							distanceMeters: null
 						}
 					]
@@ -439,7 +439,11 @@ it('imports an older Polar session across empty windows without skipping or repe
 			).toMatchObject([
 				{
 					externalId: 'old-session',
-					value: { name: 'Old Polar workout', startedAt: '2015-02-03T15:00:00.000Z' }
+					value: {
+						name: 'Old Polar workout',
+						startedAt: '2015-02-02T21:30:00.000Z',
+						polarDate: '2015-02-03'
+					}
 				}
 			]);
 		},
@@ -495,6 +499,7 @@ it('combines only unique cross-provider matches and keeps activities without rou
 			...run,
 			sport: 'RUNNING',
 			startedAt: '2026-03-01T07:00:28.000Z',
+			polarDate: '2026-02-28',
 			durationSeconds: 1500
 		}
 	};
@@ -516,6 +521,7 @@ it('combines only unique cross-provider matches and keeps activities without rou
 		expect.objectContaining({
 			stravaId: '123',
 			polarId: 'polar-run',
+			polarDate: '2026-02-28',
 			routePolyline: 'route',
 			durationSeconds: 1500
 		})

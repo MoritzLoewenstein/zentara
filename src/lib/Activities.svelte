@@ -169,6 +169,7 @@
 			{@const points = selected.routePolyline && routeSvgPoints(selected.routePolyline)}
 			{@const start = selected.startedAt && new Date(selected.startedAt)}
 			{@const direct = selected.polarId && /^\d+$/.test(selected.polarId)}
+			{@const day = selected.polarDate?.split('-').reverse().join('.')}
 			<article>
 				{#if points}{@render route(points)}{/if}
 				<div>
@@ -196,7 +197,9 @@
 						{#if selected.polarRecordId}<a
 								href={direct
 									? `https://flow.polar.com/training/analysis/${selected.polarId}`
-									: 'https://flow.polar.com/diary'}
+									: day
+										? `https://flow.polar.com/training/day/${day}`
+										: 'https://flow.polar.com/diary'}
 								target="_blank"
 								rel="noreferrer"
 							>
