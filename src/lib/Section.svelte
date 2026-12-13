@@ -1,13 +1,13 @@
 <script lang="ts">
-	import { dashboard_view, dashboard_content, EDIT_VIEWS } from './client/dashboard.svelte.js';
+	import { dashboard_content } from './client/dashboard.svelte.js';
 	import AddIcon from './icons/AddIcon.svelte';
 	const { title, children, type } = $props();
 
-	const isRow = type !== 'applications';
+	const isRow = $derived(type !== 'applications');
 </script>
 
 <section class:isRow role="list">
-	{#if EDIT_VIEWS.includes(dashboard_view.value)}
+	{#if dashboard_content.editing}
 		<div class="section-edit">
 			<h2>{title}</h2>
 			{#if type === 'bookmarks'}
@@ -15,7 +15,8 @@
 					type="button"
 					title="add bookmark group"
 					class="btn-secondary"
-					onclick={() => dashboard_content.addBookmarkGroup()}
+					disabled={dashboard_content.saving}
+					onclick={() => dashboard_content.addGroup('bookmarkGroups')}
 				>
 					<AddIcon />
 				</button>
@@ -24,7 +25,8 @@
 					type="button"
 					title="add application group"
 					class="btn-secondary"
-					onclick={() => dashboard_content.addApplicationGroup()}
+					disabled={dashboard_content.saving}
+					onclick={() => dashboard_content.addGroup('applicationGroups')}
 				>
 					<AddIcon />
 				</button>

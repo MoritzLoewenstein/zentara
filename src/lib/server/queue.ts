@@ -1,13 +1,23 @@
 import type { InputJsonValue, JsonValue } from '@prisma/client/runtime/client';
-import type { Prisma } from '../../../generated/prisma/client';
+import type { Prisma, QueueJob } from '../../../generated/prisma/client';
 import { prisma } from './db';
 
 const RETRY_MS = [60_000, 900_000, 3_600_000, 86_400_000];
 
 type Handlers = Record<string, (payload: JsonValue, jobId: string) => Promise<void>>;
+export type OnFinished = (
+	tx: Prisma.TransactionClient,
+	job: QueueJob,
+	outcome: 'success' | 'failed'
+) => Promise<void>;
 
 class Queue {
 	#started = false;
+	#runningId: string | null = null;
+
+	isRunning(id: string) {
+		return this.#runningId === id;
+	}
 
 	/** A key coalesces pending/running jobs of the same type. attemptsMax includes the first try. */
 	async add(
@@ -37,31 +47,39 @@ class Queue {
 		await client.queueJob.deleteMany({ where: { type, key } });
 	}
 
-	start(handlers: Handlers): void {
+	start(handlers: Handlers, onFinished: OnFinished, onChange?: (job: QueueJob) => void): void {
 		if (this.#started) return;
 		this.#started = true;
 
 		const tick = async () => {
 			let ran = false;
 			try {
-				ran = await this.#runNext(handlers);
+				ran = await this.#runNext(handlers, onFinished, onChange);
 			} catch (error) {
 				console.error('queue: worker error', error);
 			} finally {
+				this.#runningId = null;
 				setTimeout(tick, ran ? 0 : 1_000).unref();
 			}
 		};
 		void tick();
 	}
 
-	async #runNext(handlers: Handlers): Promise<boolean> {
+	async #runNext(
+		handlers: Handlers,
+		onFinished: OnFinished,
+		onChange?: (job: QueueJob) => void
+	): Promise<boolean> {
 		const job = await prisma.queueJob.findFirst({
 			where: { availableAt: { lte: new Date() } },
 			orderBy: [{ availableAt: 'asc' }, { id: 'asc' }]
 		});
 		if (!job) return false;
 
+		this.#runningId = job.id;
+		onChange?.(job);
 		const where = { id: job.id };
+		let outcome: 'success' | 'failed' = 'success';
 		try {
 			if (!Object.hasOwn(handlers, job.type)) throw new Error(`Unknown job type: ${job.type}`);
 			await handlers[job.type](job.payload, job.id);
@@ -77,10 +95,17 @@ class Queue {
 						availableAt: new Date(Date.now() + delay)
 					}
 				});
+				onChange?.(job);
 				return true;
 			}
+			outcome = 'failed';
 		}
-		await prisma.queueJob.deleteMany({ where });
+		// Commit the outcome with job removal. Cancellation may have won while the handler ran.
+		await prisma.$transaction(async (tx) => {
+			const { count } = await tx.queueJob.deleteMany({ where });
+			if (count) await onFinished(tx, job, outcome);
+		});
+		onChange?.(job);
 		return true;
 	}
 }

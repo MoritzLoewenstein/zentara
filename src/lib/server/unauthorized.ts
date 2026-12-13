@@ -1,16 +1,16 @@
 import { getInvite } from './user_invite';
+import { isFirstUser } from './user';
 
 export async function getUnauthorizedData(searchParams: URLSearchParams) {
+	if (await isFirstUser()) return { code: 'register' };
+
 	if (searchParams.has('recovery_code')) {
-		return {
-			code: 'recovery_code',
-			recovery_code: searchParams.get('recovery_code')
-		};
+		return { code: 'recovery_code' };
 	}
 
-	if (searchParams.has('invite_token')) {
-		const invite_token = searchParams.get('invite_token');
-		const email = await getInvite(invite_token!);
+	const invite_token = searchParams.get('invite_token');
+	if (invite_token !== null) {
+		const email = await getInvite(invite_token);
 		if (!email) {
 			return {
 				code: 'invite_token_validation',

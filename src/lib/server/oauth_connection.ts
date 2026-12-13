@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { notifyActivityChange } from './activity_changes';
 import { prisma } from './db.js';
 import type { JsonObject } from '../../../generated/prisma/internal/prismaNamespace.js';
 
@@ -212,4 +213,5 @@ export async function deleteConnection(user_id: string, provider: OAuthProvider)
 			}
 		}
 	});
+	notifyActivityChange(user_id, 'status');
 }

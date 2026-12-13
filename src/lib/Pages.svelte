@@ -1,56 +1,60 @@
 <script lang="ts">
-	import { setContext } from 'svelte';
-	import { dashboard_view, EDIT_VIEWS } from './client/dashboard.svelte.js';
+	import { onMount } from 'svelte';
+	import { dashboard_view, DASHBOARD_VIEW } from './client/dashboard.svelte.js';
 	import ArrowIcon from './icons/ArrowIcon.svelte';
 	import { page_idx } from './client/page.svelte.js';
 
-	let { children } = $props();
+	let { children, activity } = $props();
 
-	let pagecount = $state(0);
 	let sliderEl = $state<HTMLDivElement>();
-	let visiblePageIndex = $state(0);
-	const PAGER_API = {
-		register: () => pagecount++,
-		unregister: () => pagecount--
-	};
-	setContext('PAGER_API', PAGER_API);
+	const enabled = $derived(dashboard_view.value === DASHBOARD_VIEW.DASHBOARD);
+	onMount(() => {
+		page_idx.set(0);
+	});
 
 	$effect(() => {
-		const index = page_idx.value;
-		if (sliderEl) sliderEl.scroll({ left: sliderEl.clientWidth * index });
+		if (activity && sliderEl) sliderEl.scroll({ left: sliderEl.clientWidth, behavior: 'instant' });
 	});
 
 	$effect(() => {
 		const slider = sliderEl;
-		const visiblePage = slider?.children[visiblePageIndex];
-		if (!slider || !visiblePage) return;
-
-		// Only the visible slide should determine how far the document can scroll.
-		const updateHeight = () => {
-			slider.style.blockSize = `${visiblePage.getBoundingClientRect().height}px`;
+		if (!slider) return;
+		const observer = new ResizeObserver(([entry]) => {
+			slider.style.blockSize = `${entry.target.getBoundingClientRect().height}px`;
+		});
+		const watchPage = () => {
+			observer.disconnect();
+			const index = Math.min(page_idx.value, slider.children.length - 1);
+			page_idx.set(index);
+			observer.observe(slider.children[index]);
 		};
-		updateHeight();
-		const observer = new ResizeObserver(updateHeight);
-		observer.observe(visiblePage);
-		return () => observer.disconnect();
+		watchPage();
+		const pages = new MutationObserver(watchPage);
+		pages.observe(slider, { childList: true });
+		return () => {
+			observer.disconnect();
+			pages.disconnect();
+		};
 	});
 
+	function move(step: number) {
+		if (!enabled || !sliderEl) return;
+		const index = page_idx.value + step;
+		if (sliderEl.children[index]) sliderEl.scroll({ left: sliderEl.clientWidth * index });
+		else triggerBounce(step < 0 ? 'left' : 'right');
+	}
+
 	function handleKeydown(ev: KeyboardEvent) {
-		if (ev.key === 'ArrowLeft') {
-			ev.preventDefault();
-			if (page_idx.value > 0) {
-				page_idx.set(page_idx.value - 1);
-			} else {
-				triggerBounce('left');
-			}
-		} else if (ev.key === 'ArrowRight') {
-			ev.preventDefault();
-			if (page_idx.value < pagecount - 1) {
-				page_idx.set(page_idx.value + 1);
-			} else {
-				triggerBounce('right');
-			}
-		}
+		if (!enabled || ev.defaultPrevented || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey)
+			return;
+		if (
+			ev.target instanceof HTMLElement &&
+			(ev.target.isContentEditable || ev.target.closest('input, textarea, select, dialog'))
+		)
+			return;
+		if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+		ev.preventDefault();
+		move(ev.key === 'ArrowLeft' ? -1 : 1);
 	}
 
 	function triggerBounce(direction: 'left' | 'right') {
@@ -71,38 +75,21 @@
 <main>
 	<div
 		class="slider"
+		class:locked={!enabled}
 		bind:this={sliderEl}
 		onscroll={({ currentTarget }) => {
-			visiblePageIndex = Math.round(currentTarget.scrollLeft / currentTarget.clientWidth);
+			page_idx.set(Math.max(0, Math.round(currentTarget.scrollLeft / currentTarget.clientWidth)));
 		}}
 	>
 		{@render children?.()}
 	</div>
 
-	<div class="pagination" class:visible={!EDIT_VIEWS.includes(dashboard_view.value)}>
+	<div class="pagination" class:visible={enabled} inert={!enabled}>
 		<div></div>
-		<button
-			aria-label="Previous Page"
-			onclick={() => {
-				if (page_idx.value > 0) {
-					page_idx.set(page_idx.value - 1);
-				} else {
-					triggerBounce('left');
-				}
-			}}
-		>
+		<button aria-label="Previous Page" onclick={() => move(-1)}>
 			<ArrowIcon />
 		</button>
-		<button
-			aria-label="Next Page"
-			onclick={() => {
-				if (page_idx.value < pagecount - 1) {
-					page_idx.set(page_idx.value + 1);
-				} else {
-					triggerBounce('right');
-				}
-			}}
-		>
+		<button aria-label="Next Page" onclick={() => move(1)}>
 			<ArrowIcon />
 		</button>
 	</div>
@@ -121,6 +108,9 @@
 			scroll-snap-type: x mandatory;
 			scrollbar-width: none;
 			scroll-behavior: smooth;
+			&.locked {
+				overflow-x: hidden;
+			}
 		}
 
 		& > .pagination {
@@ -151,7 +141,8 @@
 			& > div {
 				height: 2rem;
 				width: 2rem;
-				background-color: transparent;
+				background-color: var(--offwhite);
+				box-shadow: 0 0 0 0.5rem var(--offwhite);
 				border: 2px solid var(--blue);
 				box-sizing: border-box;
 				padding: 0;

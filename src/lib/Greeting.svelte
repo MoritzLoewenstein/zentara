@@ -1,13 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import {
-		dashboard_view,
-		dashboard_content,
-		DASHBOARD_VIEW,
-		EDIT_VIEWS,
-		DASHBOARD_VIEWS
-	} from './client/dashboard.svelte.js';
+	import { dashboard_view, dashboard_content, DASHBOARD_VIEW } from './client/dashboard.svelte.js';
 	import LogoutIcon from './icons/LogoutIcon.svelte';
 	import SettingsIcon from './icons/SettingsIcon.svelte';
 	import EditIcon from './icons/EditIcon.svelte';
@@ -45,10 +39,7 @@
 	});
 	const formattedDate = $derived.by(() => dateFormatter.format(date));
 
-	function setDashboardEdit() {
-		dashboard_content.setDashboardEdit();
-		dashboard_view.set(DASHBOARD_VIEW.EDIT);
-	}
+	const editing = $derived(dashboard_content.editing);
 </script>
 
 <hr />
@@ -56,15 +47,16 @@
 	<p>{formattedDate}</p>
 	{#if page.data.user}
 		<button
-			onclick={setDashboardEdit}
+			onclick={dashboard_content.begin}
+			disabled={editing || page_idx.value !== 0}
 			title="edit dashboard"
 			class="edit"
 			class:hidden={page_idx.value !== 0}
-			class:active={EDIT_VIEWS.includes(dashboard_view.value)}
+			class:active={editing}
 		>
 			<EditIcon />
 		</button>
-		{#if DASHBOARD_VIEWS.includes(dashboard_view.value)}
+		{#if !editing}
 			<button
 				onclick={() => dashboard_view.set(DASHBOARD_VIEW.SETTINGS)}
 				title="settings"
@@ -77,7 +69,7 @@
 		{/if}
 	{/if}
 </div>
-<svelte:element this={page.status === 401 ? 'h2' : 'h1'} class="greeting">
+<svelte:element this={page.data.user ? 'h1' : 'h2'} class="greeting">
 	{greeting}
 </svelte:element>
 

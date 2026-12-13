@@ -2,7 +2,6 @@
 	import { page } from '$app/state';
 	import { dashboard_view, DASHBOARD_VIEW } from './client/dashboard.svelte.js';
 	import CloseIcon from './icons/CloseIcon.svelte';
-	import { onMount } from 'svelte';
 	import UserInviteSection from './UserInviteSection.svelte';
 	import RecoveryCodeSection from './RecoveryCodeSection.svelte';
 
@@ -14,14 +13,23 @@
 			dialog.close();
 		}
 	});
-	onMount(() => {
-		if (page.data.first_login) {
+	// Enhanced actions can update page.form after the dashboard has mounted.
+	let codes = $state.raw<string[]>([]);
+	$effect(() => {
+		if (page.form?.registered) {
+			codes = page.form.recovery_codes;
 			dashboard_view.set(DASHBOARD_VIEW.INTRO);
 		}
 	});
 </script>
 
-<dialog bind:this={dialog} onclose={() => dashboard_view.set(DASHBOARD_VIEW.DASHBOARD)}>
+<dialog
+	bind:this={dialog}
+	onclose={() => {
+		codes = [];
+		dashboard_view.set(DASHBOARD_VIEW.DASHBOARD);
+	}}
+>
 	<div class="wrapper">
 		<button
 			class="close"
@@ -32,7 +40,7 @@
 		</button>
 		<h1>intro</h1>
 		<RecoveryCodeSection
-			recovery_codes={page.data.recovery_codes}
+			recovery_codes={codes}
 			recovery_code_count={page.data.recovery_code_count}
 		/>
 		{#if page.data.user.is_admin}

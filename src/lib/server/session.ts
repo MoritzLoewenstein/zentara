@@ -1,3 +1,4 @@
+import type { Cookies } from '@sveltejs/kit';
 import { prisma } from './db.js';
 import { token } from './util/token.js';
 
@@ -10,7 +11,14 @@ interface SessionUserInfo {
 	id: string;
 	email: string;
 	is_admin: boolean;
-	first_login: boolean;
+}
+
+export async function getCurrentUser(cookies: Cookies): Promise<SessionUserInfo | null> {
+	const id = cookies.get('session_id');
+	if (!id) return null;
+	const user = await getSessionUserInfo(id);
+	if (user) await updateSession(id);
+	return user;
 }
 
 export async function createSession(user_id: string): Promise<string> {
@@ -29,7 +37,6 @@ export async function getSessionUserInfo(session_id: string): Promise<SessionUse
 	const now = new Date();
 	const absoluteTimeout = new Date(now.getTime() - SESSION_TIMEOUT_ABSOLUTE * 1000);
 	const inactivityTimeout = new Date(now.getTime() - SESSION_TIMEOUT_INACTIVITY * 1000);
-	const firstLoginCutoff = new Date(now.getTime() - 60 * 1000);
 
 	const session = await prisma.session.findUnique({
 		where: { id: session_id },
@@ -40,8 +47,7 @@ export async function getSessionUserInfo(session_id: string): Promise<SessionUse
 				select: {
 					id: true,
 					email: true,
-					isAdmin: true,
-					createdAt: true
+					isAdmin: true
 				}
 			}
 		}
@@ -59,8 +65,7 @@ export async function getSessionUserInfo(session_id: string): Promise<SessionUse
 	return {
 		id: session.user.id,
 		email: session.user.email,
-		is_admin: session.user.isAdmin,
-		first_login: session.user.createdAt > firstLoginCutoff
+		is_admin: session.user.isAdmin
 	};
 }
 

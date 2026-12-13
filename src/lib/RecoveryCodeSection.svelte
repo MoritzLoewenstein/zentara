@@ -14,10 +14,7 @@
 
 <section class="recovery-codes">
 	<h3>recovery codes</h3>
-	<p>
-		Recovery codes are used to recovery your account in case you lose your access. Save these codes
-		in a safe place.<br />Each code can only be used once.
-	</p>
+	<p>Use a recovery code if you lose access to your account. Each code can only be used once.</p>
 
 	<p>
 		You have {recovery_code_count} account recovery codes left.
@@ -44,9 +41,11 @@
 			</button>
 		</form>
 	{:else if recovery_codes.length > 0}
+		<p>Save these codes in a safe place now. They won't be shown again.</p>
 		<p class="recovery-code-text">
-			<!-- eslint-disable-next-line svelte/no-at-html-tags -->
-			{@html recovery_codes.join('<br>')}
+			{#each recovery_codes as code (code)}
+				{code}<br />
+			{/each}
 			<button
 				title="copy recovery codes"
 				class="recover-code-copy"

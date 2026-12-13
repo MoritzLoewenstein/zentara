@@ -1,42 +1,37 @@
-import { error } from '@sveltejs/kit';
+import { error, json } from '@sveltejs/kit';
 import { saveDashboard } from '#lib/server/dashboard.ts';
-import { getSessionUserInfo } from '#lib/server/session.ts';
+import { getCurrentUser } from '#lib/server/session.ts';
 import { formatDataUrl, parseDataUrl } from '#lib/server/util/dataurl.ts';
 import { JSDOM } from 'jsdom';
 import DomPurify from 'dompurify';
 import { optimize } from 'svgo';
 import type { RequestHandler } from './$types';
-import type { Dashboard } from '#lib/server/dashboard.ts';
+import { dashboardSchema } from '#lib/shared/dashboard.ts';
 import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
 
 const window = new JSDOM().window;
 const purify = DomPurify(window);
 
 export const POST: RequestHandler = async ({ request, cookies }) => {
-	const session_id = cookies.get('session_id');
-	if (!session_id) {
-		return error(HttpStatusCode.UNAUTHORIZED, { message: 'unauthorized', code: 'unauthorized' });
-	}
-	const user = await getSessionUserInfo(session_id);
+	const user = await getCurrentUser(cookies);
 	if (!user) {
 		return error(HttpStatusCode.UNAUTHORIZED, { message: 'unauthorized', code: 'unauthorized' });
 	}
-	const dashboard = (await request.json()) as Dashboard;
-	sanitizeDashboard(dashboard);
-	await saveDashboard(user.id, dashboard);
-	return new Response(null, { status: 204 });
-};
-
-function sanitizeDashboard(dashboard: Dashboard): void {
-	for (const [groupIndex, group] of dashboard.applicationGroups.entries()) {
-		for (const [itemIndex, item] of group.items.entries()) {
-			if (item.icon !== null) {
-				const icon = processIcon(item.icon);
-				dashboard.applicationGroups[groupIndex].items[itemIndex].icon = icon;
+	const result = dashboardSchema.safeParse(await request.json().catch(() => null));
+	if (!result.success) error(HttpStatusCode.BAD_REQUEST, 'Invalid dashboard');
+	const dashboard = result.data;
+	for (const group of dashboard.applicationGroups) {
+		for (const item of group.items) {
+			try {
+				item.icon = item.icon ? processIcon(item.icon) : null;
+			} catch {
+				error(HttpStatusCode.BAD_REQUEST, 'Invalid application icon');
 			}
 		}
 	}
-}
+	await saveDashboard(user.id, dashboard);
+	return json(dashboard);
+};
 
 const MIME_TYPES_ALLOWED = ['image/png', 'image/jpeg', 'image/svg+xml'];
 

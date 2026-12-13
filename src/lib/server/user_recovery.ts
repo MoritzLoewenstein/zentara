@@ -3,19 +3,15 @@ import { token } from './util/token.js';
 import argon2 from 'argon2';
 
 export async function createRecoveryCodes(user_id: string): Promise<string[]> {
-	await prisma.userRecoveryCode.deleteMany({
-		where: { userId: user_id }
-	});
-
 	const recovery_codes = Array.from({ length: 5 }, () => token());
 	const recovery_codes_hash = await Promise.all(recovery_codes.map((code) => argon2.hash(code)));
 
-	await prisma.userRecoveryCode.createMany({
-		data: recovery_codes_hash.map((code) => ({
-			userId: user_id,
-			code
-		}))
-	});
+	await prisma.$transaction([
+		prisma.userRecoveryCode.deleteMany({ where: { userId: user_id } }),
+		prisma.userRecoveryCode.createMany({
+			data: recovery_codes_hash.map((code) => ({ userId: user_id, code }))
+		})
+	]);
 
 	return recovery_codes;
 }

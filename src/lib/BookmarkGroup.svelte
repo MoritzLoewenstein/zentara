@@ -1,45 +1,37 @@
 <script lang="ts">
 	import Bookmark from './Bookmark.svelte';
-	import {
-		dashboard_view,
-		dashboard_content,
-		DASHBOARD_VIEW,
-		EDIT_VIEWS
-	} from './client/dashboard.svelte.js';
+	import { dashboard_content } from './client/dashboard.svelte.js';
 	import AddIcon from './icons/AddIcon.svelte';
 	import DeleteIcon from './icons/DeleteIcon.svelte';
 
 	const { title, groupIndex, items } = $props();
 	const uid = $props.id();
 
-	const dashboard_edit = $derived(EDIT_VIEWS.includes(dashboard_view.value));
-	let titleValue = $state(title);
-
-	$effect(() => {
-		dashboard_content.setBookmarkGroupTitle(groupIndex, titleValue);
-	});
-
-	function createBookmark() {
-		dashboard_content.setBookmarkAdd(groupIndex);
-		dashboard_view.set(DASHBOARD_VIEW.BOOKMARK_CREATE);
-	}
-
 	function deleteBookmarkGroup() {
 		const confirmDelete = confirm(
-			`Are you sure you want to delete the bookmark group '${titleValue}' ?`
+			`Are you sure you want to delete the bookmark group '${title}' ?`
 		);
 		if (!confirmDelete) return;
-		dashboard_content.deleteBookmarkGroup(groupIndex);
+		dashboard_content.deleteGroup('bookmarkGroups', groupIndex);
 	}
 </script>
 
 <section class="group" role="listitem" aria-owns="{uid}-list">
-	{#if dashboard_edit}
+	{#if dashboard_content.editing}
 		<div class="group-heading">
-			<input type="text" bind:value={titleValue} class="group-title" />
+			<input
+				type="text"
+				value={title}
+				class="group-title"
+				aria-label="bookmark group title"
+				disabled={dashboard_content.saving}
+				oninput={(e) =>
+					dashboard_content.setGroupTitle('bookmarkGroups', groupIndex, e.currentTarget.value)}
+			/>
 			<button
 				type="button"
-				title="delete application group '{titleValue}'"
+				title="delete bookmark group '{title}'"
+				disabled={dashboard_content.saving}
 				class="btn-small btn-danger delete"
 				onclick={deleteBookmarkGroup}
 			>
@@ -53,12 +45,13 @@
 		{#each items as bookmark, itemIndex (bookmark)}
 			<Bookmark {...bookmark} {groupIndex} {itemIndex} />
 		{/each}
-		{#if dashboard_edit}
+		{#if dashboard_content.editing}
 			<button
 				type="button"
-				title="add bookmark to group '{titleValue}'"
+				title="add bookmark to group '{title}'"
 				class="btn-secondary bookmark-add"
-				onclick={createBookmark}
+				disabled={dashboard_content.saving}
+				onclick={() => dashboard_content.openEditor('bookmarkGroups', groupIndex)}
 			>
 				<AddIcon />
 			</button>

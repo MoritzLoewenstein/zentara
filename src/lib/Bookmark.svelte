@@ -1,34 +1,26 @@
 <script lang="ts">
-	import {
-		dashboard_view,
-		dashboard_content,
-		DASHBOARD_VIEW,
-		EDIT_VIEWS
-	} from './client/dashboard.svelte.js';
+	import { dashboard_content } from './client/dashboard.svelte.js';
+	import { dashboardUrl } from './shared/dashboard.ts';
 	import EditIcon from './icons/EditIcon.svelte';
 	const { title, link, groupIndex, itemIndex } = $props();
-
-	function editBookmark() {
-		dashboard_content.setBookmarkEdit(groupIndex, itemIndex);
-		dashboard_view.set(DASHBOARD_VIEW.BOOKMARK_EDIT);
-	}
 </script>
 
-{#if EDIT_VIEWS.includes(dashboard_view.value)}
+{#if dashboard_content.editing}
 	<div class="bookmark-edit" role="listitem">
 		<p>{title}</p>
 		<button
 			type="button"
 			title="edit bookmark '{title}'"
 			class="btn-small btn-secondary edit"
-			onclick={editBookmark}
+			disabled={dashboard_content.saving}
+			onclick={() => dashboard_content.openEditor('bookmarkGroups', groupIndex, itemIndex)}
 		>
 			<EditIcon />
 		</button>
 	</div>
 {:else}
 	<!-- eslint-disable-next-line svelte/no-navigation-without-resolve is absolute link -->
-	<a href={link} target="_blank" rel="noopener noreferrer">
+	<a href={dashboardUrl(link) ? link : undefined} target="_blank" rel="noopener noreferrer">
 		{title}
 	</a>
 {/if}

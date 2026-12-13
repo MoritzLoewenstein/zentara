@@ -79,10 +79,9 @@
 	}
 
 	const recoveryCodes = $derived(
-		page.form?.recovery_codes === dismissedCodes ? [] : (page.form?.recovery_codes ?? [])
-	);
-	const recoveryCodeCount = $derived(
-		page.form?.recovery_code_count || page.data.recovery_code_count || 0
+		page.form?.registered || page.form?.recovery_codes === dismissedCodes
+			? []
+			: (page.form?.recovery_codes ?? [])
 	);
 </script>
 
@@ -140,7 +139,7 @@
 				{:else if tab === 'security'}
 					<RecoveryCodeSection
 						recovery_codes={recoveryCodes}
-						recovery_code_count={recoveryCodeCount}
+						recovery_code_count={page.data.recovery_code_count}
 						with_creation={true}
 					/>
 				{:else}

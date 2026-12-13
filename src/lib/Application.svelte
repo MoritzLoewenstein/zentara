@@ -1,21 +1,13 @@
 <script lang="ts">
-	import {
-		dashboard_view,
-		dashboard_content,
-		DASHBOARD_VIEW,
-		EDIT_VIEWS
-	} from './client/dashboard.svelte.js';
+	import { dashboard_content } from './client/dashboard.svelte.js';
+	import { dashboardUrl } from './shared/dashboard.ts';
 	import EditIcon from './icons/EditIcon.svelte';
 	const { name, icon, link, groupIndex, itemIndex } = $props();
-	const displayUrl = new URL(link).host;
-
-	function editApplication() {
-		dashboard_content.setApplicationEdit(groupIndex, itemIndex);
-		dashboard_view.set(DASHBOARD_VIEW.APPLICATION_EDIT);
-	}
+	const url = $derived(dashboardUrl(link));
+	const displayUrl = $derived(url?.host ?? link);
 </script>
 
-{#if EDIT_VIEWS.includes(dashboard_view.value)}
+{#if dashboard_content.editing}
 	<div class="application-edit" class:noIcon={!icon} role="listitem">
 		{#if icon}
 			<img src={icon} alt={name} />
@@ -26,14 +18,15 @@
 			type="button"
 			title="edit application '{name}'"
 			class="btn-small btn-secondary edit"
-			onclick={editApplication}
+			disabled={dashboard_content.saving}
+			onclick={() => dashboard_content.openEditor('applicationGroups', groupIndex, itemIndex)}
 		>
 			<EditIcon />
 		</button>
 	</div>
 {:else}
 	<!-- eslint-disable-next-line svelte/no-navigation-without-resolve is absolute link -->
-	<a href={link} class:noIcon={!icon} target="_blank" rel="noopener noreferrer">
+	<a href={url ? link : undefined} class:noIcon={!icon} target="_blank" rel="noopener noreferrer">
 		{#if icon}
 			<img src={icon} alt={name} />
 		{/if}

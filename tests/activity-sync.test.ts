@@ -3,13 +3,17 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { prisma } from '../src/lib/server/db';
 import queue from '../src/lib/server/queue';
+import { activityChanges, notifyActivityChange } from '../src/lib/server/activity_changes';
+import { getActivityStatus, recordSyncOutcome } from '../src/lib/server/activity_status';
 import strava from '../src/lib/server/strava';
 import { GET, POST } from '../src/routes/api/webhook/strava/+server';
 import {
 	ACTIVITY_SYNC_JOB,
 	STRAVA_ACTIVITY_JOB,
+	activityBatch,
 	deleteActivityHistory,
 	enqueueActivityHistory,
+	enqueueStravaActivity,
 	getActivities,
 	importActivityHistory,
 	importStravaActivity,
@@ -65,6 +69,27 @@ afterAll(async () => {
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	await prisma.$disconnect();
+});
+
+it('isolates live updates by user and view and coalesces bursts without losing a reset', async () => {
+	const controller = new AbortController();
+	const feed = activityChanges('alice', 'activities', controller.signal);
+	const status = activityChanges('alice', 'status', controller.signal);
+	expect((await feed.next()).value).toBe('initial');
+	expect((await status.next()).value).toBe('initial');
+	notifyActivityChange('bob', 'reset');
+	notifyActivityChange('alice', 'status');
+	expect((await status.next()).value).toBe('status');
+	notifyActivityChange('alice', { stravaId: '31' });
+	expect((await feed.next()).value).toEqual({ stravaId: '31' });
+	notifyActivityChange('alice', 'activities');
+	notifyActivityChange('alice', 'reset');
+	notifyActivityChange('alice', 'activities');
+	expect((await feed.next()).value).toBe('reset');
+	const waiting = feed.next();
+	controller.abort();
+	expect((await waiting).done).toBe(true);
+	expect((await status.next()).done).toBe(true);
 });
 
 it('creates, updates and deletes only the matching Strava activity through the webhook queue', async () => {
@@ -162,7 +187,7 @@ it('creates, updates and deletes only the matching Strava activity through the w
 	expect(activityRequest).not.toHaveBeenCalled();
 
 	const records = () => prisma.userRecord.findMany({ where: { userId } });
-	queue.start(handlers);
+	queue.start(handlers, recordSyncOutcome);
 	await vi.waitFor(async () => {
 		expect(await prisma.queueJob.count()).toBe(0);
 		expect(await records()).toMatchObject([
@@ -250,7 +275,7 @@ it('imports all Strava pages and updates the same activity IDs on a history resy
 		});
 	const sync = () => enqueueActivityHistory('user-1', 'strava');
 	expect(await sync()).toBe(true);
-	queue.start(handlers);
+	queue.start(handlers, recordSyncOutcome);
 	await vi.waitFor(
 		async () => {
 			expect(await prisma.queueJob.count()).toBe(0);
@@ -262,6 +287,10 @@ it('imports all Strava pages and updates the same activity IDs on a history resy
 		{ timeout: 3_000 }
 	);
 	const initial = await readActivities();
+	expect((await getActivityStatus('user-1')).strava).toMatchObject({
+		count: 2,
+		history: { pending: null, last: { outcome: 'success' } }
+	});
 	prefix = 'updated';
 	expect(await sync()).toBe(true);
 	await vi.waitFor(
@@ -313,7 +342,7 @@ it('polls each connected Polar account once for seven local days across the cloc
 	await pollPolarActivities();
 	await pollPolarActivities();
 	expect(await prisma.queueJob.count()).toBe(2);
-	queue.start(handlers);
+	queue.start(handlers, recordSyncOutcome);
 	const drained = () =>
 		vi.waitFor(async () => expect(await prisma.queueJob.count()).toBe(0), { timeout: 3000 });
 	await drained();
@@ -324,6 +353,13 @@ it('polls each connected Polar account once for seven local days across the cloc
 		expect(url.searchParams.get('to')).toBe('2026-03-31T00:10:00');
 	}
 	expect(await getActivities('numeric')).toMatchObject([{ polarId: 'session-a' }]);
+	expect((await getActivityStatus('numeric')).polarflow).toMatchObject({
+		count: 1,
+		nextUpdate: new Date('2026-03-30T22:15:00.123Z'),
+		lastSuccess: expect.any(String),
+		automatic: { last: { outcome: 'success' } },
+		history: { last: null }
+	});
 	expect(await getActivities('email')).toMatchObject([{ polarId: 'session-b' }]);
 	await pollPolarActivities();
 	expect(await deleteActivityHistory('numeric', 'polarflow')).toBe(1);
@@ -375,7 +411,7 @@ it('imports an older Polar session across empty windows without skipping or repe
 		});
 	});
 	expect(await enqueueActivityHistory('user-2', 'polarflow')).toBe(true);
-	queue.start(handlers);
+	queue.start(handlers, recordSyncOutcome);
 	await vi.waitFor(
 		async () => {
 			expect(await prisma.queueJob.count()).toBe(0);
@@ -444,6 +480,44 @@ it('combines only unique cross-provider matches and keeps activities without rou
 	expect(await getActivities(userId)).toHaveLength(5);
 });
 
+it('loads 50 at a time without splitting pairs or skipping tied and undated activities', async () => {
+	const userId = 'feed';
+	await prisma.user.create({ data: { id: userId, email: 'feed@example.test', password: 'test' } });
+	const recordType = 'strava.activity.v1';
+	const start = Date.UTC(2026, 1, 1);
+	const rows = Array.from({ length: 105 }, (_, i) => ({
+		id: `activity-${String(i).padStart(3, '0')}`,
+		userId,
+		recordType,
+		value: {
+			startedAt: i >= 103 ? null : new Date(start - Math.floor(i / 3) * 3600000).toISOString()
+		}
+	}));
+	rows[49].value.startedAt = new Date(start - 16.5 * 3600000).toISOString();
+	await prisma.userRecord.createMany({
+		data: [
+			...rows,
+			{
+				id: 'polar-detail',
+				userId,
+				recordType: 'polar.activity.v1',
+				externalId: 'pair',
+				value: { startedAt: new Date(start - 16.5 * 3600000 - 1000).toISOString() }
+			}
+		]
+	});
+	const first = await activityBatch(userId);
+	expect(first.items).toHaveLength(50);
+	const second = await activityBatch(userId, first.next!);
+	expect(second.items).toHaveLength(50);
+	const last = await activityBatch(userId, second.next!);
+	expect(last.next).toBeNull();
+	const items = [...first.items, ...second.items, ...last.items];
+	expect(items.map((a) => a.id).sort()).toEqual(rows.map((r) => r.id));
+	expect(items[50]).toMatchObject({ id: rows[49].id, polarId: 'pair' });
+	expect((await activityBatch(userId, undefined, 'polar-detail')).items).toEqual([items[50]]);
+});
+
 it('deletes only the requested activity history and ignores a cancelled import response', async () => {
 	const userId = 'deleting-user';
 	const otherUserId = 'other-user';
@@ -471,8 +545,11 @@ it('deletes only the requested activity history and ignores a cancelled import r
 	const latePage = Promise.withResolvers<Response>();
 	let waitingOnProvider = false;
 	let freshSync = false;
+	let outcomeBeforeFreshSync: unknown;
 	vi.stubGlobal('fetch', async (url: URL) => {
 		const page = Number(url.searchParams.get('page'));
+		if (freshSync && page === 1)
+			outcomeBeforeFreshSync = (await getActivityStatus(userId)).strava?.history.last;
 		if (page === 1) return Response.json([{ id: freshSync ? 103 : 101 }]);
 		if (page === 2 && !freshSync) {
 			waitingOnProvider = true;
@@ -482,7 +559,7 @@ it('deletes only the requested activity history and ignores a cancelled import r
 	});
 	const readActivities = () => prisma.userRecord.findMany({ where: { userId, recordType } });
 	expect(await enqueueActivityHistory(userId, 'strava')).toBe(true);
-	queue.start(handlers);
+	queue.start(handlers, recordSyncOutcome);
 	try {
 		await vi.waitFor(() => expect(waitingOnProvider).toBe(true), { timeout: 3_000 });
 		expect(await deleteActivityHistory(userId, 'strava')).toBe(2);
@@ -498,6 +575,10 @@ it('deletes only the requested activity history and ignores a cancelled import r
 			})
 		).toEqual(connection);
 
+		expect((await getActivityStatus(userId)).strava).toMatchObject({
+			count: 0,
+			history: { pending: null, last: null }
+		});
 		freshSync = true;
 		expect(await enqueueActivityHistory(userId, 'strava')).toBe(true);
 	} finally {
@@ -507,6 +588,91 @@ it('deletes only the requested activity history and ignores a cancelled import r
 		expect(await prisma.queueJob.count()).toBe(0);
 		expect((await readActivities()).map(({ externalId }) => externalId)).toEqual(['103']);
 	});
+	expect(outcomeBeforeFreshSync).toBeNull();
+});
+
+it('reports queued, retry and terminal failure only for the original connection', async () => {
+	const userId = 'status-user';
+	const account = {
+		userId,
+		provider: 'strava',
+		externalAccountId: '778',
+		accessToken: 'test',
+		refreshToken: 'test',
+		expiresAt: new Date(Date.now() + 3_600_000)
+	};
+	await prisma.user.create({
+		data: { id: userId, email: 'status@example.test', password: 'test' }
+	});
+	await prisma.oAuthConnection.create({ data: account });
+	const status = async () => (await getActivityStatus(userId)).strava;
+	const firstPage = Promise.withResolvers<Response>();
+	vi.stubGlobal('fetch', () => firstPage.promise);
+	const logs = vi.spyOn(console, 'error').mockImplementation(() => {});
+	try {
+		await enqueueActivityHistory(userId, 'strava');
+		expect((await status())?.history).toMatchObject({ pending: 'queued', last: null });
+		queue.start(handlers, recordSyncOutcome);
+		await vi.waitFor(async () => expect((await status()).history.pending).toBe('running'), {
+			timeout: 3000
+		});
+		firstPage.resolve(Response.json([]));
+		await vi.waitFor(async () => expect((await status()).history.pending).toBeNull(), {
+			timeout: 3000
+		});
+		const success = (await status()).lastSuccess;
+		expect(success).toEqual(expect.any(String));
+		expect(success).toBe((await status()).history.last?.at);
+		expect((await status()).nextUpdate).toBeNull();
+		vi.stubGlobal('fetch', async () => new Response(null, { status: 503 }));
+		await enqueueActivityHistory(userId, 'strava');
+		await prisma.queueJob.updateMany({
+			where: { type: ACTIVITY_SYNC_JOB },
+			data: { attemptsMax: 2 }
+		});
+		await vi.waitFor(async () => expect((await status()).history.pending).toBe('retry'), {
+			timeout: 3000
+		});
+		vi.setSystemTime((await status())!.history.retryAt!);
+		await vi.waitFor(
+			async () =>
+				expect((await status())?.history).toMatchObject({
+					pending: null,
+					last: { outcome: 'failed', at: expect.any(String) }
+				}),
+			{ timeout: 3000 }
+		);
+		expect((await status()).lastSuccess).toEqual(success);
+		vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }));
+		await enqueueStravaActivity(account.externalAccountId, '42', 'delete');
+		await vi.waitFor(async () => expect((await status()).automatic.last?.outcome).toBe('success'), {
+			timeout: 3000
+		});
+		const afterWebhook = await status();
+		expect(afterWebhook.lastSuccess).toBe(afterWebhook.automatic.last?.at);
+		expect(afterWebhook.lastSuccess).not.toBe(success);
+		expect(afterWebhook.history.last?.outcome).toBe('failed');
+		await enqueueActivityHistory(userId, 'strava');
+		await prisma.oAuthConnection.deleteMany({ where: { userId } });
+		await prisma.userRecord.create({
+			data: { userId, recordType: 'strava.activity.v1', externalId: '21', value: {} }
+		});
+		expect(await status()).toMatchObject({
+			count: 1,
+			lastSuccess: null,
+			history: { pending: null, last: null }
+		});
+		expect(await deleteActivityHistory(userId, 'strava')).toBe(1);
+		expect((await status()).count).toBe(0);
+		await prisma.oAuthConnection.create({
+			data: { ...account, createdAt: new Date(Date.now() + 1_000) }
+		});
+		expect((await status())?.history).toMatchObject({ pending: null, last: null });
+		await vi.waitFor(async () => expect(await prisma.queueJob.count()).toBe(0), { timeout: 3000 });
+		expect((await status())?.history.last).toBeNull();
+	} finally {
+		logs.mockRestore();
+	}
 });
 
 it('honors each queued job’s attempt limit and waits before retrying', async () => {
@@ -518,7 +684,7 @@ it('honors each queued job’s attempt limit and waits before retrying', async (
 		await queue.add('retry-test', 'once', { attemptsMax: 1 });
 		await queue.add('retry-test', 'twice', { key: 'twice', attemptsMax: 2 });
 		await queue.add('retry-test', 'duplicate', { key: 'twice', attemptsMax: 5 });
-		queue.start(handlers);
+		queue.start(handlers, recordSyncOutcome);
 
 		await vi.waitFor(
 			async () => {

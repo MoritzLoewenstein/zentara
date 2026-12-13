@@ -17,18 +17,114 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
-	import { page_idx } from './client/page.svelte.js';
+	import { untrack } from 'svelte';
+	import { activities as readActivities, activityUpdates } from './functions/activities.remote';
 	import ExternalLink from './icons/ExternalLink.svelte';
 	import { routeSvgPoints } from './client/route_polyline';
-	import type { getActivities } from './server/activity_sync';
 
-	const activities: Awaited<ReturnType<typeof getActivities>> = $derived(
-		page.data.activities ?? []
-	);
+	type Batch = Awaited<ReturnType<typeof readActivities>>;
+	let activities = $state.raw<Batch['items']>([]);
+	let next = $state.raw<Batch['next']>(null);
+	let pending = $state(false);
+	let failed = $state(false);
+	let sentinel = $state<HTMLDivElement>();
 	const id = $derived(page.url.searchParams.get('activity'));
-	const selected = $derived(id && activities.find((a) => a.id === id || a.polarRecordId === id));
+	let selected = $state.raw<Batch['items'][number]>();
+	const updates = activityUpdates();
+	let stale = $state(false);
+	let reload = false;
+	let initialized = $state(false);
+
+	async function read(detail: string | null, after?: Batch['next']) {
+		const request = readActivities(detail ? { detail } : { after: after ?? undefined });
+		if (request.error || request.ready) await request.refresh();
+		return await request;
+	}
+
+	async function load(replace = false) {
+		if (pending) {
+			reload ||= replace;
+			return;
+		}
+		pending = true;
+		failed = false;
+		const detail = id;
+		try {
+			const batch = await read(detail, replace ? null : next);
+			if (detail !== id) return;
+			if (detail) selected = batch.items[0];
+			else {
+				activities = replace ? batch.items : [...activities, ...batch.items];
+				next = batch.next;
+				if (replace) stale = false;
+			}
+		} catch {
+			failed = true;
+			if (replace) stale = true;
+		} finally {
+			pending = false;
+			if (reload || detail !== id) {
+				reload = false;
+				void load(true);
+			}
+		}
+	}
+
+	async function changed(change: Awaited<typeof updates>['change']) {
+		if (id || change === 'reset' || !activities.length || window.scrollY < 40) {
+			stale = true;
+			await load(true);
+			return;
+		}
+		// Patch one loaded workout only if its position and pairing are unchanged.
+		if (typeof change === 'object') {
+			const item = activities.find((a) => a.stravaId === change.stravaId);
+			if (item) {
+				const updated = (await read(item.id).catch(() => null))?.items[0];
+				if (!activities.includes(item)) return;
+				if (
+					updated &&
+					item.startedAt === updated.startedAt &&
+					item.polarRecordId === updated.polarRecordId
+				) {
+					activities = activities.map((a) => (a === item ? updated : a));
+					return;
+				}
+			}
+		}
+		stale = true;
+	}
+
 	$effect(() => {
-		if (id) page_idx.set(1);
+		if (!initialized) return;
+		const detail = id;
+		untrack(() => {
+			failed = false;
+			selected = activities.find((a) => a.id === detail || (detail && a.polarRecordId === detail));
+			if (detail ? !selected || stale : !activities.length || stale) void load(true);
+		});
+	});
+
+	$effect(() => {
+		// Subscribe before the first read so we don't miss a concurrent import.
+		const update = updates.current;
+		if (!update && !updates.error) return;
+		untrack(() => {
+			if (initialized && update) void changed(update.change);
+			initialized = true;
+		});
+	});
+
+	$effect(() => {
+		if (!sentinel || !next || failed || pending || id) return;
+		const observer = new IntersectionObserver(
+			([entry]) => {
+				if (entry.isIntersecting) void load();
+			},
+			{ rootMargin: '500px 0px' }
+		);
+		observer.observe(sentinel);
+		return () => observer.disconnect();
 	});
 
 	function duration(seconds: number) {
@@ -50,6 +146,24 @@
 {/snippet}
 
 <section aria-label="Activities">
+	{#if updates.error}
+		<p role="alert">
+			Live updates unavailable. <button onclick={() => updates.reconnect().catch(console.error)}>
+				Reconnect
+			</button>
+		</p>
+	{/if}
+	{#if stale && !id && activities.length && !failed && !pending}
+		<button
+			class="latest"
+			onclick={() => {
+				window.scrollTo(0, 0);
+				void load(true);
+			}}
+		>
+			↑ Show latest activities
+		</button>
+	{/if}
 	{#if id}
 		<a class="back" href={resolve('/')}>← All activities</a>
 		{#if selected}
@@ -93,7 +207,7 @@
 					</nav>
 				</div>
 			</article>
-		{:else}<p>Activity unavailable.</p>{/if}
+		{:else if initialized && !pending && !failed}<p>Activity unavailable.</p>{/if}
 	{:else if activities.length}
 		<ul>
 			{#each activities as { id, startedAt, routePolyline, sport, distanceMeters, durationSeconds, name } (id)}
@@ -126,12 +240,37 @@
 				</li>
 			{/each}
 		</ul>
-	{:else}
+		{#if next}<div bind:this={sentinel}></div>{/if}
+	{:else if initialized && !pending && !failed}
 		<p>No activities yet.</p>
+	{/if}
+	{#if !initialized || pending}
+		<p role="status">Loading activities…</p>
+	{:else if failed}
+		<p role="alert">
+			Could not load activities. <button onclick={() => load(stale)}>Try again</button>
+		</p>
 	{/if}
 </section>
 
 <style>
+	.latest {
+		position: fixed;
+		z-index: 6;
+		top: 1rem;
+		left: 50%;
+		transform: translateX(-50%);
+		width: max-content;
+		max-width: 90%;
+	}
+
+	li {
+		content-visibility: auto;
+		contain-intrinsic-block-size: auto 16rem;
+		aspect-ratio: 1;
+		width: 100%;
+	}
+
 	ul {
 		margin: 0;
 		/* Keep the final row clear of the fixed page controls. */

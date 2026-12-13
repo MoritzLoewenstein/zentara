@@ -1,45 +1,37 @@
 <script lang="ts">
 	import AddIcon from './icons/AddIcon.svelte';
-	import {
-		dashboard_view,
-		dashboard_content,
-		DASHBOARD_VIEW,
-		EDIT_VIEWS
-	} from './client/dashboard.svelte.js';
+	import { dashboard_content } from './client/dashboard.svelte.js';
 	import DeleteIcon from './icons/DeleteIcon.svelte';
 	import Application from './Application.svelte';
 
 	const { title, groupIndex, items } = $props();
 	const uid = $props.id();
 
-	const dashboard_edit = $derived(EDIT_VIEWS.includes(dashboard_view.value));
-	let titleValue = $state(title);
-
-	$effect(() => {
-		dashboard_content.setApplicationGroupTitle(groupIndex, titleValue);
-	});
-
-	function createApplication() {
-		dashboard_content.setApplicationAdd(groupIndex);
-		dashboard_view.set(DASHBOARD_VIEW.APPLICATION_CREATE);
-	}
-
 	function deleteApplicationGroup() {
 		const confirmDelete = confirm(
-			`Are you sure you want to delete the application group '${titleValue}' ?`
+			`Are you sure you want to delete the application group '${title}' ?`
 		);
 		if (!confirmDelete) return;
-		dashboard_content.deleteApplicationGroup(groupIndex);
+		dashboard_content.deleteGroup('applicationGroups', groupIndex);
 	}
 </script>
 
 <section class="group" role="listitem" aria-owns="{uid}-list">
-	{#if dashboard_edit}
+	{#if dashboard_content.editing}
 		<div class="group-heading">
-			<input type="text" bind:value={titleValue} class="group-title" />
+			<input
+				type="text"
+				value={title}
+				class="group-title"
+				aria-label="application group title"
+				disabled={dashboard_content.saving}
+				oninput={(e) =>
+					dashboard_content.setGroupTitle('applicationGroups', groupIndex, e.currentTarget.value)}
+			/>
 			<button
 				type="button"
-				title="delete application group '{titleValue}'"
+				title="delete application group '{title}'"
+				disabled={dashboard_content.saving}
 				class="btn-small btn-danger delete"
 				onclick={deleteApplicationGroup}
 			>
@@ -54,12 +46,13 @@
 		{#each items as application, itemIndex (application)}
 			<Application {...application} {groupIndex} {itemIndex} />
 		{/each}
-		{#if dashboard_edit}
+		{#if dashboard_content.editing}
 			<button
 				type="button"
-				title="add application to group '{titleValue}'"
+				title="add application to group '{title}'"
 				class="btn-secondary"
-				onclick={createApplication}
+				disabled={dashboard_content.saving}
+				onclick={() => dashboard_content.openEditor('applicationGroups', groupIndex)}
 			>
 				<AddIcon />
 			</button>

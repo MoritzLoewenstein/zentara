@@ -1,18 +1,6 @@
-import { error, fail, type ServerLoad } from '@sveltejs/kit';
-import {
-	createSession,
-	getSessionUserInfo,
-	updateSession,
-	SESSION_MAX_AGE
-} from '#lib/server/session.ts';
-import {
-	isFirstUser,
-	loginUser,
-	createFirstUser,
-	updateUserPassword,
-	getUser,
-	createUser
-} from '#lib/server/user.ts';
+import { fail, type Cookies } from '@sveltejs/kit';
+import { createSession, getCurrentUser, SESSION_MAX_AGE } from '#lib/server/session.ts';
+import { loginUser, createFirstUser, updateUserPassword, createUser } from '#lib/server/user.ts';
 import {
 	useRecoveryCode,
 	getRecoveryCodeCount,
@@ -20,99 +8,78 @@ import {
 } from '#lib/server/user_recovery.ts';
 import { getUserInvites, createInvite, verifyInvite } from '#lib/server/user_invite.ts';
 import { getDashboard } from '#lib/server/dashboard.ts';
-import type { Actions } from './$types';
+import type { Actions, PageServerLoad } from './$types';
 import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
 import { getOauthConnections } from '#lib/server/oauth_connection.ts';
-import { db } from '#lib/server/db.ts';
+import { prisma } from '#lib/server/db.ts';
 import { getUnauthorizedData } from '#lib/server/unauthorized.ts';
-import userRecord from '#lib/server/user_record.ts';
-import { getActivities } from '#lib/server/activity_sync.ts';
+import { ACTIVITY_RECORD_TYPE } from '#lib/shared/types.ts';
 
-export const load: ServerLoad = async ({ cookies, url, depends }) => {
-	depends('app:user-record-counts');
-	const firstUser = await isFirstUser();
-	if (firstUser) {
-		return error(HttpStatusCode.UNAUTHORIZED, {
-			message: 'unauthorized',
-			code: 'register'
-		});
-	}
-	const session_id = cookies.get('session_id');
-	if (!session_id) {
-		const data = await getUnauthorizedData(url.searchParams);
-		return error(HttpStatusCode.UNAUTHORIZED, { message: 'unauthorized', ...data } as App.Error);
-	}
+export const load = (async ({ cookies, url, depends }) => {
+	const user = await getCurrentUser(cookies);
+	if (!user) return { user: null, account: await getUnauthorizedData(url.searchParams) };
+	depends('app:integrations');
 
-	const user = await getSessionUserInfo(session_id);
-	if (!user) {
-		const data = await getUnauthorizedData(url.searchParams);
-		return error(HttpStatusCode.UNAUTHORIZED, { message: 'unauthorized', ...data } as App.Error);
-	}
-	await updateSession(session_id);
-	const recovery_codes = user.first_login ? await createRecoveryCodes(user.id) : [];
-	const [
-		recovery_code_count,
-		dashboard,
-		user_invites,
-		oauth_connections,
-		user_record_counts,
-		activities
-	] = await Promise.all([
-		getRecoveryCodeCount(user.id),
-		getDashboard(user.id),
-		getUserInvites(user.id),
-		getOauthConnections(user.id),
-		userRecord.getCountsByType(user.id),
-		getActivities(user.id)
-	]);
-
+	const [recovery_code_count, dashboard, user_invites, oauth_connections, activity] =
+		await Promise.all([
+			getRecoveryCodeCount(user.id),
+			getDashboard(user.id),
+			user.is_admin ? getUserInvites(user.id) : [],
+			getOauthConnections(user.id),
+			prisma.userRecord.findFirst({
+				where: { userId: user.id, recordType: { in: Object.values(ACTIVITY_RECORD_TYPE) } },
+				select: { id: true }
+			})
+		]);
 	return {
 		user,
 		dashboard,
 		user_invites,
 		oauth_connections,
-		user_record_counts,
-		activities,
-		first_login: user.first_login,
-		recovery_codes,
+		hasActivities: !!activity,
 		recovery_code_count
 	};
-};
+}) satisfies PageServerLoad;
 
-export const actions: Actions = {
+async function signIn(cookies: Cookies, userId: string) {
+	cookies.set('session_id', await createSession(userId), { path: '/', maxAge: SESSION_MAX_AGE });
+}
+
+async function finishRegistration(cookies: Cookies, userId: string) {
+	const recovery_codes = await createRecoveryCodes(userId);
+	await signIn(cookies, userId);
+	return { registered: true, recovery_codes };
+}
+
+function field(form: FormData, name: string) {
+	const value = form.get(name);
+	return typeof value === 'string' ? value : '';
+}
+
+export const actions = {
 	login: async ({ request, cookies }) => {
-		const formData = await request.formData();
-		const email = formData.get('email');
-		const password = formData.get('password');
+		const form = await request.formData();
+		const email = field(form, 'email');
+		const password = field(form, 'password');
 		if (!email || !password) {
 			return fail(HttpStatusCode.UNPROCESSABLE_ENTITY, {
 				message: 'missing email or password',
 				code: 'unauthorized_validation'
 			});
 		}
-		const user = await loginUser(email as string, password as string);
+		const user = await loginUser(email, password);
 		if (!user) {
 			return fail(HttpStatusCode.UNAUTHORIZED, {
 				message: 'invalid login',
 				code: 'unauthorized_validation'
 			});
 		}
-		const session_id = await createSession(user.id);
-		cookies.set('session_id', session_id, {
-			path: '/',
-			maxAge: SESSION_MAX_AGE
-		});
-		return {
-			user,
-			dashboard: await getDashboard(user.id),
-			recovery_code_count: await getRecoveryCodeCount(user.id),
-			user_invites: await getUserInvites(user.id)
-		};
+		await signIn(cookies, user.id);
 	},
 	register: async ({ request, cookies }) => {
-		const formData = await request.formData();
-		const email = formData.get('email');
-		const password = formData.get('password');
+		const form = await request.formData();
+		const email = field(form, 'email');
+		const password = field(form, 'password');
 		if (!email || !password) {
 			return fail(HttpStatusCode.UNPROCESSABLE_ENTITY, {
 				message: 'missing email or password',
@@ -121,40 +88,25 @@ export const actions: Actions = {
 		}
 		let user;
 		try {
-			user = await createFirstUser(email as string, password as string);
+			user = await createFirstUser(email, password);
 		} catch {
 			return fail(HttpStatusCode.CONFLICT, {
 				message: 'invalid action',
 				code: 'register_validation'
 			});
 		}
-		const recovery_codes = await createRecoveryCodes(user.id);
-		const session_id = await createSession(user.id);
-		cookies.set('session_id', session_id, {
-			path: '/',
-			maxAge: SESSION_MAX_AGE
-		});
-		return {
-			user,
-			dashboard: await getDashboard(user.id),
-			recovery_code_count: await getRecoveryCodeCount(user.id),
-			user_invites: await getUserInvites(user.id),
-			first_login: true,
-			recovery_codes
-		};
+		return finishRegistration(cookies, user.id);
 	},
 	register_invite: async ({ request, cookies }) => {
-		const formData = await request.formData();
-		const invite_token = formData.get('invite_token');
-		const password = formData.get('password');
+		const form = await request.formData();
+		const password = field(form, 'password');
 		if (!password) {
 			return fail(HttpStatusCode.UNPROCESSABLE_ENTITY, {
 				message: 'missing email or password',
 				code: 'invite_token_validation'
 			});
 		}
-
-		const email = await verifyInvite(invite_token as string);
+		const email = await verifyInvite(field(form, 'invite_token'));
 		if (!email) {
 			return fail(HttpStatusCode.FORBIDDEN, {
 				message: 'invalid invite token',
@@ -163,161 +115,76 @@ export const actions: Actions = {
 		}
 		let user;
 		try {
-			user = await createUser(email, password as string);
+			user = await createUser(email, password);
 		} catch {
 			return fail(HttpStatusCode.INTERNAL_SERVER_ERROR, {
 				message: 'failed to register with invite token',
 				code: 'invite_token_validation'
 			});
 		}
-		const recovery_codes = await createRecoveryCodes(user.id);
-		const session_id = await createSession(user.id);
-		cookies.set('session_id', session_id, {
-			path: '/',
-			maxAge: SESSION_MAX_AGE
-		});
-		return {
-			user,
-			dashboard: await getDashboard(user.id),
-			recovery_code_count: await getRecoveryCodeCount(user.id),
-			first_login: true,
-			recovery_codes
-		};
+		return finishRegistration(cookies, user.id);
 	},
 	recovery_code: async ({ request, cookies }) => {
-		const formData = await request.formData();
-		const email = formData.get('email');
+		const form = await request.formData();
+		const email = field(form, 'email');
 		if (!email) {
 			return fail(HttpStatusCode.UNPROCESSABLE_ENTITY, {
 				message: 'missing email',
 				code: 'recovery_code_validation'
 			});
 		}
-		const recovery_code = formData.get('recovery_code');
-		const password = formData.get('password');
+		const recovery_code = field(form, 'recovery_code');
+		const password = field(form, 'password');
 		if (!recovery_code || !password) {
 			return fail(HttpStatusCode.UNPROCESSABLE_ENTITY, {
 				message: 'missing recovery_code or password',
 				code: 'recovery_code_validation'
 			});
 		}
-
-		const user_id = await useRecoveryCode(email as string, recovery_code as string);
-		if (!user_id) {
+		const userId = await useRecoveryCode(email, recovery_code);
+		if (!userId) {
 			return fail(HttpStatusCode.UNAUTHORIZED, {
 				message: 'invalid recovery code',
 				code: 'recovery_code_validation'
 			});
 		}
-
-		await updateUserPassword(user_id, password as string);
-		const user = await getUser(user_id);
-		const session_id = await createSession(user_id);
-		cookies.set('session_id', session_id, {
-			path: '/',
-			maxAge: SESSION_MAX_AGE
-		});
-		return {
-			user,
-			dashboard: await getDashboard(user!.id),
-			recovery_code_count: await getRecoveryCodeCount(user_id),
-			user_invites: await getUserInvites(user_id)
-		};
+		await updateUserPassword(userId, password);
+		await signIn(cookies, userId);
 	},
 	recovery_codes: async ({ request, cookies }) => {
-		const session_id = cookies.get('session_id');
-		if (!session_id) {
-			return error(HttpStatusCode.UNAUTHORIZED, { message: 'unauthorized', code: 'unauthorized' });
-		}
-
-		const user = await getSessionUserInfo(session_id);
-		if (!user) {
-			return error(HttpStatusCode.UNAUTHORIZED, { message: 'unauthorized', code: 'unauthorized' });
-		}
-
-		const formData = await request.formData();
-		const password = formData.get('password');
+		const user = await getCurrentUser(cookies);
+		if (!user)
+			return fail(HttpStatusCode.UNAUTHORIZED, { message: 'unauthorized', code: 'unauthorized' });
+		const password = field(await request.formData(), 'password');
 		if (!password) {
 			return fail(HttpStatusCode.UNPROCESSABLE_ENTITY, {
 				message: 'missing password',
 				code: 'recovery_codes_validation'
 			});
 		}
-
-		const result = await loginUser(user.email, password as string);
-		if (!result) {
+		if (!(await loginUser(user.email, password))) {
 			return fail(HttpStatusCode.FORBIDDEN, {
 				message: 'invalid password',
 				code: 'recovery_codes_validation'
 			});
 		}
-
-		const recovery_codes = await createRecoveryCodes(user.id);
-		return {
-			recovery_codes,
-			recovery_code_count: recovery_codes.length
-		};
+		return { recovery_codes: await createRecoveryCodes(user.id) };
 	},
 	invite: async ({ request, cookies }) => {
-		const session_id = cookies.get('session_id');
-		if (!session_id) {
-			return error(HttpStatusCode.UNAUTHORIZED, { message: 'unauthorized', code: 'unauthorized' });
-		}
-
-		const user = await getSessionUserInfo(session_id);
-		if (!user) {
-			return error(HttpStatusCode.UNAUTHORIZED, { message: 'unauthorized', code: 'unauthorized' });
-		}
-
-		if (!user.is_admin) {
-			return fail(HttpStatusCode.FORBIDDEN, {
+		const user = await getCurrentUser(cookies);
+		if (!user?.is_admin) {
+			return fail(user ? HttpStatusCode.FORBIDDEN : HttpStatusCode.UNAUTHORIZED, {
 				message: 'unauthorized',
 				code: 'unauthorized'
 			});
 		}
-
-		const formData = await request.formData();
-		const email = formData.get('email');
+		const email = field(await request.formData(), 'email');
 		if (!email) {
 			return fail(HttpStatusCode.UNPROCESSABLE_ENTITY, {
 				message: 'missing email',
 				code: 'invite_validation'
 			});
 		}
-
-		await createInvite(user.id, email as string);
-		const user_invites = await getUserInvites(user.id);
-		return {
-			user_invites
-		};
-	},
-	db_backup: async ({ cookies }) => {
-		const session_id = cookies.get('session_id');
-		if (!session_id) {
-			return error(HttpStatusCode.UNAUTHORIZED, { message: 'unauthorized', code: 'unauthorized' });
-		}
-
-		const user = await getSessionUserInfo(session_id);
-		if (!user) {
-			return error(HttpStatusCode.UNAUTHORIZED, { message: 'unauthorized', code: 'unauthorized' });
-		}
-
-		if (!user.is_admin) {
-			return fail(HttpStatusCode.FORBIDDEN, {
-				message: 'unauthorized',
-				code: 'unauthorized'
-			});
-		}
-
-		const backup = await db.getBackup();
-		if (!backup) {
-			return fail(HttpStatusCode.INTERNAL_SERVER_ERROR, {
-				message: 'failed to create database backup',
-				code: 'db_backup_validation'
-			});
-		}
-		return {
-			db_backup: backup.toString('base64')
-		};
+		await createInvite(user.id, email);
 	}
-};
+} satisfies Actions;

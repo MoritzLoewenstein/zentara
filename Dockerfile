@@ -32,7 +32,6 @@ COPY --from=builder /app/package.json package.json
 ARG ORIGIN=http://localhost:3000
 
 # step 3: start the server
-EXPOSE 3000
 ENV NODE_ENV=production
 ENV ORIGIN=${ORIGIN}
 ENV BODY_SIZE_LIMIT=1000000

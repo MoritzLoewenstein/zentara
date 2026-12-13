@@ -1,101 +1,74 @@
 <script lang="ts">
-	import { dashboard_view, dashboard_content, DASHBOARD_VIEW } from './client/dashboard.svelte.js';
+	import { onMount } from 'svelte';
+	import { dashboard_content } from './client/dashboard.svelte.js';
+	import type { Bookmark } from './shared/dashboard.ts';
+	import AddIcon from './icons/AddIcon.svelte';
 	import CloseIcon from './icons/CloseIcon.svelte';
 	import SaveIcon from './icons/SaveIcon.svelte';
 	import DeleteIcon from './icons/DeleteIcon.svelte';
 
+	const { item }: { item?: Bookmark } = $props();
+	let title = $derived(item?.title ?? '');
+	let link = $derived(item?.link ?? '');
 	let dialog: HTMLDialogElement;
-	$effect(() => {
-		if (dashboard_view.value === DASHBOARD_VIEW.BOOKMARK_EDIT) {
-			dialog.showModal();
-		} else {
-			dialog.close();
-		}
-	});
+	onMount(() => dialog.showModal());
 
-	const bookmark = dashboard_content.getBookmarkEdit();
-	let titleValue = $state(bookmark.title);
-	let linkValue = $state(bookmark.link);
-	$effect(() => {
-		const bm = dashboard_content.getBookmarkEdit();
-		titleValue = bm.title;
-		linkValue = bm.link;
-	});
-	let titleInput: HTMLInputElement;
-	let linkInput: HTMLInputElement;
-
-	function saveBookmark() {
-		dashboard_content.saveBookmarkEdit(titleValue, linkValue);
-		dashboard_view.set(DASHBOARD_VIEW.EDIT);
+	function saveBookmark(event: SubmitEvent) {
+		event.preventDefault();
+		dashboard_content.saveItem({ title: title.trim(), link });
 	}
+
 	function deleteBookmark() {
-		const confirmDelete = confirm('Are you sure you want to delete this bookmark?');
-		if (!confirmDelete) return;
-		dashboard_content.deleteBookmarkEdit();
-		dashboard_view.set(DASHBOARD_VIEW.EDIT);
-	}
-
-	function trySubmit(event: KeyboardEvent) {
-		if (event.key !== 'Enter') {
-			return;
-		}
-		if (!titleValue) {
-			titleInput.reportValidity();
-			return;
-		}
-		if (!linkValue) {
-			linkInput.reportValidity();
-			return;
-		}
-		saveBookmark();
+		if (confirm('Are you sure you want to delete this bookmark?')) dashboard_content.deleteItem();
 	}
 </script>
 
-<dialog bind:this={dialog} onclose={() => dashboard_view.set(DASHBOARD_VIEW.EDIT)}>
-	<div class="wrapper">
-		<h4>edit bookmark</h4>
+<dialog bind:this={dialog} onclose={dashboard_content.closeEditor}>
+	<form class="wrapper" onsubmit={saveBookmark}>
+		<h4>{item ? 'edit' : 'create'} bookmark</h4>
 		<label>
-			title
-			<input
+			title<input
 				type="text"
-				bind:this={titleInput}
-				bind:value={titleValue}
+				bind:value={title}
 				placeholder="r/homelab"
 				required
-				onkeydown={trySubmit}
+				pattern=".*\S.*"
 			/>
 		</label>
 		<label>
-			link
-			<input
+			link<input
 				type="url"
-				bind:this={linkInput}
-				bind:value={linkValue}
+				bind:value={link}
 				placeholder="https://reddit.com/r/homelab"
 				required
-				onkeydown={trySubmit}
+				pattern="[Hh][Tt][Tt][Pp][Ss]?://.+"
+				title="Use an HTTP or HTTPS URL"
 			/>
 		</label>
 		<div class="buttons">
+			{#if item}
+				<button
+					type="button"
+					title="delete bookmark"
+					class="btn-danger delete"
+					onclick={deleteBookmark}
+				>
+					<DeleteIcon />
+				</button>
+			{/if}
 			<button
 				type="button"
-				title="delete bookmark"
-				class="btn-danger delete"
-				onclick={deleteBookmark}
-			>
-				<DeleteIcon />
-			</button>
-			<button
-				type="button"
-				title="cancel bookmark edit"
+				title={item ? 'cancel bookmark edit' : 'cancel bookmark creation'}
 				class="btn-secondary cancel"
-				onclick={() => dashboard_view.set(DASHBOARD_VIEW.EDIT)}
+				onclick={dashboard_content.closeEditor}
 			>
 				<CloseIcon />
 			</button>
-			<button type="button" title="save bookmark" onclick={saveBookmark}><SaveIcon /></button>
+			<button type="submit" title={item ? 'save bookmark' : 'create bookmark'}>
+				{#if item}<SaveIcon />{:else}<AddIcon />{/if}
+			</button>
 		</div>
-	</div>
+	</form>
 </dialog>
 
 <style>
@@ -104,22 +77,18 @@
 		flex-direction: column;
 		row-gap: 1rem;
 	}
-
 	h4 {
 		margin: 0;
 	}
-
 	label {
 		display: flex;
 		flex-direction: column;
 	}
-
 	.buttons {
 		display: flex;
 		justify-content: space-between;
 		column-gap: 1rem;
 	}
-
 	.buttons .cancel {
 		margin-left: auto;
 	}

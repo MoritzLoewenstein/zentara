@@ -1,10 +1,11 @@
 <script lang="ts">
-	import { invalidate, invalidateAll } from '$app/navigation';
+	import { invalidate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { flushSync, tick } from 'svelte';
+	import { flushSync, tick, untrack } from 'svelte';
 	import polarflowLogo from './brands/polar_flow.svg';
 	import stravaLogo from './brands/strava.svg';
+	import { activityStatus } from './functions/activities.remote';
 	import {
 		deleteImportedActivities,
 		disconnectProvider,
@@ -13,8 +14,8 @@
 	import CloseIcon from './icons/CloseIcon.svelte';
 	import ExternalLink from './icons/ExternalLink.svelte';
 	import InfoDismissible from './InfoDismissible.svelte';
+	import SyncStatus from './SyncStatus.svelte';
 	import type { getOauthConnections, OAuthProvider } from './server/oauth_connection';
-	import { ACTIVITY_RECORD_TYPE } from './shared/types';
 
 	const { oauthError, active }: { oauthError: string; active: boolean } = $props();
 	const connections: Awaited<ReturnType<typeof getOauthConnections>> = $derived(
@@ -28,7 +29,8 @@
 	let disconnecting = $state<OAuthProvider | null>(null);
 	let disconnectResult = $state<Partial<Record<OAuthProvider, 'success' | 'error'>>>({});
 	let confirmingDelete = $state<OAuthProvider | null>(null);
-	let syncState = $state<Record<OAuthProvider, 'idle' | 'submitting' | 'queued' | 'error'>>({
+	const statuses = $derived(active ? activityStatus() : null);
+	let syncState = $state<Record<OAuthProvider, 'idle' | 'submitting' | 'error'>>({
 		polarflow: 'idle',
 		strava: 'idle'
 	});
@@ -38,10 +40,22 @@
 	});
 
 	$effect(() => {
-		if (!active) {
-			confirmingDelete = null;
-		} else if (managing) {
-			void invalidate('app:user-record-counts');
+		if (!active) confirmingDelete = null;
+		const snapshot = statuses?.current;
+		if (!snapshot) return;
+		// Only connection changes and removal of the last retained import affect navigation.
+		const current = untrack(() => connections);
+		const changed = providers.some(
+			({ id }) => snapshot[id].connected !== current.some((c) => c.provider === id)
+		);
+		if (
+			changed ||
+			(!current.length &&
+				untrack(() => page.data.hasActivities) &&
+				!snapshot.strava.count &&
+				!snapshot.polarflow.count)
+		) {
+			void invalidate('app:integrations');
 		}
 	});
 
@@ -51,7 +65,7 @@
 		syncState[provider] = 'submitting';
 		try {
 			await resyncActivityHistory(provider);
-			syncState[provider] = 'queued';
+			syncState[provider] = 'idle';
 		} catch (error) {
 			console.error(error);
 			syncState[provider] = 'error';
@@ -74,12 +88,13 @@
 		const action = trigger.closest('.delete-action');
 		const manage = trigger.closest('.manage');
 		confirmingDelete = null;
+		delete disconnectResult[provider];
 		deleteState[provider] = 'deleting';
 		try {
 			const deleted = await deleteImportedActivities(provider);
-			await invalidate('app:user-record-counts').catch(console.error);
 			deleteState[provider] = deleted;
 			syncState[provider] = 'idle';
+			if (!connections.length) void invalidate('app:integrations');
 		} catch (error) {
 			console.error(error);
 			deleteState[provider] = 'error';
@@ -87,13 +102,13 @@
 			await tick();
 			if (
 				active &&
-				managing === provider &&
+				manage?.checkVisibility() &&
 				(document.activeElement === document.body ||
 					document.activeElement === manage?.closest('dialog'))
 			) {
 				const next = action?.isConnected
 					? action.querySelector('button')
-					: manage?.querySelector('button');
+					: (manage.querySelector('button') ?? manage.closest('.provider')?.querySelector('a'));
 				next?.focus({ preventScroll: true });
 			}
 		}
@@ -106,10 +121,10 @@
 		delete disconnectResult[provider];
 		try {
 			await disconnectProvider(provider);
+			void invalidate('app:integrations');
 			syncState[provider] = 'idle';
 			deleteState[provider] = null;
 			if (managing === provider) managing = null;
-			await invalidateAll();
 			disconnectResult[provider] = 'success';
 		} catch (error) {
 			console.error(error);
@@ -121,22 +136,31 @@
 </script>
 
 <section class="connections" aria-label="Activity integrations">
+	{#if statuses?.error}
+		<p role="alert">
+			Could not load sync status. <button
+				onclick={() => statuses?.reconnect().catch(console.error)}
+			>
+				Try again
+			</button>
+		</p>
+	{/if}
 	{#each providers as { id, name, logo } (id)}
 		{@const connection = connections.find((conn) => conn.provider === id)}
-		{@const canDelete = (page.data.user_record_counts?.[ACTIVITY_RECORD_TYPE[id]] ?? 0) > 0}
+		{@const status = statuses?.current?.[id]}
+		{@const canDelete = (status?.count ?? 0) > 0}
 		<section class="provider" aria-labelledby={`integration-title-${id}`}>
 			<div class="summary">
 				<div>
 					<h3 id={`integration-title-${id}`}><img src={logo} alt={name} /></h3>
-					<p class="connection-status">
-						<span class:connected={!!connection} class="status-dot" aria-hidden="true"></span>
-						<span class:connected-label={!!connection}>
-							{connection ? 'connected' : 'not connected'}
-						</span>
-						{#if connection?.accountName}
-							<span class="account-name">{connection.accountName}</span>
+					{#if !connection}
+						<p class="connection-status">
+							<span class="status-dot" aria-hidden="true"></span>not connected
+						</p>
+						{#if status && canDelete}
+							<p>{status.count} imported {status.count === 1 ? 'activity' : 'activities'}</p>
 						{/if}
-					</p>
+					{/if}
 				</div>
 				{#if connection}
 					<button
@@ -162,6 +186,17 @@
 						connect <span class="external-icon" aria-hidden="true"><ExternalLink /></span>
 					</a>
 				{/if}
+				{#if connection}
+					<div class="feedback" aria-live="polite">
+						{#if status}
+							<SyncStatus provider={id} accountName={connection.accountName} {status} />
+						{:else}
+							<p>
+								connected · {statuses?.error ? 'sync status unavailable' : 'checking sync status…'}
+							</p>
+						{/if}
+					</div>
+				{/if}
 				{#if !connection && disconnectResult[id] === 'success'}
 					<div class="feedback">
 						<InfoDismissible title={`${name} disconnected. Imported activities were kept.`} show />
@@ -172,60 +207,65 @@
 					</div>
 				{/if}
 			</div>
-			{#if connection}
-				<div class="manage" id={`integration-settings-${id}`} hidden={managing !== id}>
-					<div class="setting">
-						<div>
-							<h4>activity history</h4>
-							<p>Import all available activities in the background.</p>
-						</div>
-						<button
-							class="btn-secondary"
-							aria-label={`sync ${name} activity history`}
-							disabled={syncState[id] === 'submitting' ||
-								disconnecting === id ||
-								deleteState[id] === 'deleting'}
-							onclick={() => syncHistory(id)}
-						>
-							{syncState[id] === 'submitting' ? 'queuing…' : 'sync history'}
-						</button>
-						{#if syncState[id] === 'queued' || syncState[id] === 'error'}
-							<div class="feedback">
-								<InfoDismissible
-									title={syncState[id] === 'queued'
-										? 'Your activity history will sync in the background.'
-										: 'Could not start history sync. Try again.'}
-									type={syncState[id] === 'error' ? 'error' : 'success'}
-									show
-								/>
+			{#if connection || canDelete || deleteState[id] !== null}
+				<div
+					class="manage"
+					id={`integration-settings-${id}`}
+					hidden={!!connection && managing !== id}
+				>
+					{#if connection}
+						<div class="setting">
+							<div>
+								<h4>activity history</h4>
+								<p>Import all available activities in the background.</p>
 							</div>
-						{/if}
-					</div>
-					<div class="setting">
-						<div>
-							<h4>connection</h4>
-							<p>Previously imported activities are kept.</p>
+							<button
+								class="btn-secondary"
+								aria-label={`sync ${name} activity history`}
+								disabled={!!status?.history.pending ||
+									syncState[id] === 'submitting' ||
+									disconnecting === id ||
+									deleteState[id] === 'deleting'}
+								onclick={() => syncHistory(id)}
+							>
+								{syncState[id] === 'submitting' ? 'queuing…' : 'sync history'}
+							</button>
+							{#if syncState[id] === 'error'}
+								<div class="feedback">
+									<InfoDismissible
+										title="Could not start history sync. Try again."
+										type="error"
+										show
+									/>
+								</div>
+							{/if}
 						</div>
-						<button
-							class="btn-secondary"
-							aria-label={`disconnect ${name}`}
-							disabled={disconnecting !== null ||
-								syncState[id] === 'submitting' ||
-								deleteState[id] === 'deleting'}
-							onclick={() => disconnect(id, name)}
-						>
-							{disconnecting === id ? 'disconnecting…' : 'disconnect'}
-						</button>
-						{#if disconnectResult[id] === 'error'}
-							<div class="feedback">
-								<InfoDismissible
-									title={`Could not disconnect ${name}. Try again.`}
-									type="error"
-									show
-								/>
+						<div class="setting">
+							<div>
+								<h4>connection</h4>
+								<p>Previously imported activities are kept.</p>
 							</div>
-						{/if}
-					</div>
+							<button
+								class="btn-secondary"
+								aria-label={`disconnect ${name}`}
+								disabled={disconnecting !== null ||
+									syncState[id] === 'submitting' ||
+									deleteState[id] === 'deleting'}
+								onclick={() => disconnect(id, name)}
+							>
+								{disconnecting === id ? 'disconnecting…' : 'disconnect'}
+							</button>
+							{#if disconnectResult[id] === 'error'}
+								<div class="feedback">
+									<InfoDismissible
+										title={`Could not disconnect ${name}. Try again.`}
+										type="error"
+										show
+									/>
+								</div>
+							{/if}
+						</div>
+					{/if}
 					{#if canDelete || deleteState[id] !== null}
 						<div class="setting">
 							{#if canDelete || deleteState[id] === 'deleting'}
@@ -403,31 +443,7 @@
 		border: 1px solid var(--blue);
 	}
 
-	.status-dot.connected {
-		background: var(--green);
-	}
-
-	.account-name {
-		border-inline-start: 1px solid var(--blue);
-		padding-inline-start: 0.375rem;
-		overflow-wrap: anywhere;
-	}
-
 	@media (max-width: 480px) {
-		.connected-label {
-			position: absolute;
-			width: 1px;
-			height: 1px;
-			overflow: hidden;
-			clip-path: inset(50%);
-			white-space: nowrap;
-		}
-
-		.account-name {
-			border-inline-start: 0;
-			padding-inline-start: 0;
-		}
-
 		.setting {
 			grid-template-columns: minmax(0, 1fr);
 		}
@@ -448,7 +464,8 @@
 		border-top: 1px solid var(--blue);
 	}
 
-	.setting p {
+	.setting p,
+	.connection-status + p {
 		margin-top: 0.25rem;
 		font-size: 13px;
 	}

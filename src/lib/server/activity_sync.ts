@@ -5,6 +5,7 @@ import type { OAuthProvider } from './oauth_connection';
 import polarflow from './polarflow';
 import queue from './queue';
 import strava from './strava';
+import { notifyActivityChange } from './activity_changes';
 import userRecord from './user_record';
 import type { Prisma } from '../../../generated/prisma/client';
 import type { JsonValue } from '@prisma/client/runtime/client';
@@ -25,7 +26,7 @@ const stravaPayload = payloadSchema.pick({ userId: true, connection: true }).ext
 	aspect: stravaActivityAspect.default('create')
 });
 
-async function connectionKey(
+export async function connectionKey(
 	client: Prisma.TransactionClient,
 	userId: string,
 	provider: OAuthProvider,
@@ -57,10 +58,15 @@ export async function enqueueActivityHistory(
 		{ userId, provider, connection, until: new Date().toISOString() },
 		{ key: connection }
 	);
+	notifyActivityChange(userId, 'status');
 	return true;
 }
 
+export const POLAR_POLL_MS = 5 * 60_000;
+export let nextPolarPoll: Date | null = null;
+
 export async function pollPolarActivities() {
+	nextPolarPoll = new Date(Date.now() + POLAR_POLL_MS);
 	const accounts = await prisma.oAuthConnection.findMany({
 		where: {
 			provider: 'polarflow',
@@ -80,6 +86,7 @@ export async function pollPolarActivities() {
 			{ userId, provider: 'polarflow', connection, until, recent: true },
 			{ key: `${connection}:poll`, attemptsMax: 1 }
 		);
+		notifyActivityChange(userId, 'status');
 	}
 }
 
@@ -102,6 +109,7 @@ export async function enqueueStravaActivity(
 		{ userId, connection, activityId, aspect },
 		{ key: `${connection}:${activityId}${aspect === 'create' ? '' : `:${crypto.randomUUID()}`}` }
 	);
+	notifyActivityChange(userId, 'status');
 }
 
 export async function deleteActivityHistory(
@@ -109,7 +117,7 @@ export async function deleteActivityHistory(
 	provider: OAuthProvider
 ): Promise<number> {
 	const integration = provider === 'strava' ? strava : polarflow;
-	return prisma.$transaction(async (tx) => {
+	const count = await prisma.$transaction(async (tx) => {
 		const connection = await connectionKey(tx, userId, provider);
 		if (connection) {
 			await queue.cancel(ACTIVITY_SYNC_JOB, connection, tx);
@@ -130,6 +138,8 @@ export async function deleteActivityHistory(
 		}
 		return userRecord.deleteByType(userId, integration.recordType, tx);
 	});
+	notifyActivityChange(userId, count ? 'reset' : 'status');
+	return count;
 }
 
 const stravaActivity = z.object({
@@ -231,11 +241,9 @@ function compatible(
 	return delta <= 2_000 || corroborated;
 }
 
-export async function getActivities(userId: string) {
-	const records = await prisma.userRecord.findMany({
-		where: { userId, recordType: { in: [strava.recordType, polarflow.recordType] } },
-		select: { id: true, externalId: true, recordType: true, value: true }
-	});
+type ActivityRecord = { id: string; externalId: string | null; recordType: string; value: unknown };
+
+export function pairActivities(records: ActivityRecord[]) {
 	const activities = records
 		.flatMap(({ id, externalId, recordType, value }) => {
 			const { data } = storedActivity.safeParse(value);
@@ -256,7 +264,7 @@ export async function getActivities(userId: string) {
 		.sort(
 			(a, b) =>
 				(b.startedAt ? Date.parse(b.startedAt) : -Infinity) -
-				(a.startedAt ? Date.parse(a.startedAt) : -Infinity)
+					(a.startedAt ? Date.parse(a.startedAt) : -Infinity) || (a.id < b.id ? 1 : -1)
 		);
 
 	// Only combine unambiguous pairs. Keep the provider records independent for resync/deletion.
@@ -293,20 +301,57 @@ export async function getActivities(userId: string) {
 	});
 }
 
+export type ActivityCursor = { startedAt: string | null; id: string };
+const batchSize = 50;
+
+export async function getActivities(userId: string, after?: ActivityCursor, detail?: string) {
+	// Look two match windows beyond each edge: a candidate may itself have a second
+	// match outside the batch. Only fetch the JSON (including routes) for nearby rows.
+	const rows = await prisma.$queryRaw<(ActivityRecord & { value: string; included: number })[]>`
+		WITH history AS (
+			SELECT id, coalesce(julianday(json_extract(value, '$.startedAt')), 0) AS stamp
+			FROM UserRecord WHERE user_id = ${userId}
+			AND record_type IN (${strava.recordType}, ${polarflow.recordType})
+		), candidates AS (
+			SELECT * FROM history
+			WHERE (${detail ?? null} IS NULL OR id = ${detail ?? null})
+			AND (${after?.id ?? null} IS NULL OR (stamp, id) <
+				(coalesce(julianday(${after?.startedAt ?? null}), 0), ${after?.id ?? null}))
+			ORDER BY stamp DESC, id DESC LIMIT ${2 * (batchSize + 1)}
+		)
+		SELECT r.id, r.external_id AS externalId, r.record_type AS recordType,
+			json(r.value) AS value, h.id IN (SELECT id FROM candidates) AS included
+		FROM history h JOIN UserRecord r ON r.id = h.id
+		WHERE h.id IN (SELECT id FROM candidates) OR h.stamp BETWEEN
+			(SELECT min(stamp) FROM candidates WHERE stamp > 0) - 121.0/86400 AND
+			(SELECT max(stamp) FROM candidates) + 121.0/86400`;
+	const included = new Set(rows.filter((row) => row.included).map((row) => row.id));
+	return pairActivities(rows.map((row) => ({ ...row, value: JSON.parse(row.value) })))
+		.filter((item) => included.has(item.id) || (detail && item.polarRecordId === detail))
+		.slice(0, batchSize + 1);
+}
+
+export async function activityBatch(userId: string, after?: ActivityCursor, detail?: string) {
+	const items = await getActivities(userId, after, detail);
+	if (items.length <= batchSize) return { items, next: null };
+	items.pop();
+	const { id, startedAt } = items[batchSize - 1];
+	return { items, next: { id, startedAt } };
+}
+
 async function withActivityJob(
 	jobId: string,
 	userId: string,
 	provider: OAuthProvider,
 	connection: string,
-	write: (tx: Prisma.TransactionClient) => Promise<void>
-): Promise<boolean> {
+	write: (tx: Prisma.TransactionClient) => Promise<number>
+) {
 	return prisma.$transaction(async (tx) => {
 		// Do not write a response from a cancelled job or a replaced account.
 		if (!(await tx.queueJob.findUnique({ where: { id: jobId }, select: { id: true } })))
-			return false;
-		if ((await connectionKey(tx, userId, provider)) !== connection) return false;
-		await write(tx);
-		return true;
+			return null;
+		if ((await connectionKey(tx, userId, provider)) !== connection) return null;
+		return write(tx);
 	});
 }
 
@@ -317,19 +362,23 @@ export async function importStravaActivity(payload: JsonValue, jobId: string): P
 	if (aspect === 'delete') {
 		// A delayed delete may refer to an activity that has become visible again.
 		if (activity !== null) return;
-		await withActivityJob(jobId, userId, 'strava', connection, async (tx) => {
-			await tx.userRecord.deleteMany({
+		const removed = await withActivityJob(jobId, userId, 'strava', connection, async (tx) => {
+			const { count } = await tx.userRecord.deleteMany({
 				where: { userId, recordType: strava.recordType, externalId: activityId }
 			});
+			return count;
 		});
+		if (removed) notifyActivityChange(userId, { stravaId: activityId });
 		return;
 	}
 	if (activity === null) throw new Error('Strava activity not found');
 	const record = stravaRecord(activity);
 	if (record.id !== activityId) throw new Error('Unexpected Strava activity ID');
-	await withActivityJob(jobId, userId, 'strava', connection, (tx) =>
-		userRecord.upsertExternal(userId, strava.recordType, record.id, record.value, tx)
-	);
+	const written = await withActivityJob(jobId, userId, 'strava', connection, async (tx) => {
+		await userRecord.upsertExternal(userId, strava.recordType, record.id, record.value, tx);
+		return 1;
+	});
+	if (written) notifyActivityChange(userId, { stravaId: activityId });
 }
 
 export async function importActivityHistory(payload: JsonValue, jobId: string): Promise<void> {
@@ -377,7 +426,9 @@ export async function importActivityHistory(payload: JsonValue, jobId: string): 
 			for (const { id, value } of pending) {
 				await userRecord.upsertExternal(userId, integration.recordType, id, value, tx);
 			}
+			return pending.length;
 		});
-		if (!written) return;
+		if (written === null) return;
+		if (written) notifyActivityChange(userId, 'activities');
 	}
 }

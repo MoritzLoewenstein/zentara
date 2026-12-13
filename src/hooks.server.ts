@@ -3,9 +3,11 @@ import { db } from '#lib/server/db.ts';
 import strava from '#lib/server/strava.ts';
 import { dev } from '$app/env';
 import queue from '#lib/server/queue.ts';
+import { notifySyncChange, recordSyncOutcome } from '#lib/server/activity_status.ts';
 import {
 	ACTIVITY_SYNC_JOB,
 	STRAVA_ACTIVITY_JOB,
+	POLAR_POLL_MS,
 	importActivityHistory,
 	importStravaActivity,
 	pollPolarActivities
@@ -13,15 +15,19 @@ import {
 
 export const init: ServerInit = async () => {
 	db.init();
-	queue.start({
-		[ACTIVITY_SYNC_JOB]: importActivityHistory,
-		[STRAVA_ACTIVITY_JOB]: importStravaActivity
-	});
+	queue.start(
+		{
+			[ACTIVITY_SYNC_JOB]: importActivityHistory,
+			[STRAVA_ACTIVITY_JOB]: importStravaActivity
+		},
+		recordSyncOutcome,
+		notifySyncChange
+	);
 	if (!dev) {
 		const poll = () =>
 			pollPolarActivities().catch((err) => console.error('polarflow poll failed', err));
 		void poll();
-		setInterval(poll, 5 * 60_000).unref();
+		setInterval(poll, POLAR_POLL_MS).unref();
 	}
 	// Strava calls back during registration, so the HTTP server must be listening.
 	setTimeout(() => {

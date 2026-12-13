@@ -4,8 +4,7 @@ import polarflow from '#lib/server/polarflow.ts';
 import strava from '#lib/server/strava.ts';
 import { error } from '@sveltejs/kit';
 import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
-import { getSessionUserInfo, updateSession } from '#lib/server/session.ts';
-import { getUnauthorizedData } from '#lib/server/unauthorized.ts';
+import { getCurrentUser } from '#lib/server/session.ts';
 import { deleteActivityHistory, enqueueActivityHistory } from '#lib/server/activity_sync.ts';
 
 export const resyncActivityHistory = command(
@@ -40,19 +39,7 @@ export const disconnectProvider = command(z.literal(['polarflow', 'strava']), as
 });
 
 async function getUser() {
-	const { cookies, url } = getRequestEvent();
-	const session_id = cookies.get('session_id');
-	if (!session_id) {
-		const data = await getUnauthorizedData(url.searchParams);
-		return error(HttpStatusCode.UNAUTHORIZED, { message: 'unauthorized', ...data } as App.Error);
-	}
-
-	const user = await getSessionUserInfo(session_id);
-	if (!user) {
-		const data = await getUnauthorizedData(url.searchParams);
-		return error(HttpStatusCode.UNAUTHORIZED, { message: 'unauthorized', ...data } as App.Error);
-	}
-	await updateSession(session_id);
-
+	const user = await getCurrentUser(getRequestEvent().cookies);
+	if (!user) error(HttpStatusCode.UNAUTHORIZED, 'Please sign in again');
 	return user;
 }
