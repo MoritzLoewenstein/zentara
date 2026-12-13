@@ -1,5 +1,7 @@
 import { ORIGIN, POLARFLOW_CLIENT_ID, POLARFLOW_CLIENT_SECRET } from '$app/env/private';
 import { token } from './util/token';
+import { z } from 'zod';
+import { prisma } from './db';
 import {
 	setOauthState,
 	updateOauthConnection,
@@ -13,8 +15,25 @@ import type { JsonObject } from '@prisma/client/runtime/client';
 import { ACTIVITY_RECORD_TYPE, type PolarFlowProfile } from '#lib/shared/types.ts';
 import type { RouteId } from '$app/types';
 
-// AccessLink requires bounds. Start before Polar's online training services, including legacy imports.
-const HISTORY_START = Temporal.PlainDateTime.from('2000-01-01T00:00:00');
+const HISTORY_FALLBACK = Temporal.PlainDateTime.from('2013-01-01T00:00:00');
+const WINDOW_DAYS = 90;
+const profileDates = z.object({
+	basicInfo: z.object({ created: z.iso.datetime({ offset: true }) })
+});
+
+async function historyStart(userId: string, until: Date) {
+	const account = await prisma.oAuthConnection.findUnique({
+		where: { userId_provider: { userId, provider: 'polarflow' } },
+		select: { externalAccountInfo: true }
+	});
+	const profile = profileDates.safeParse(account?.externalAccountInfo).data;
+	if (!profile) return HISTORY_FALLBACK;
+	const created = Temporal.Instant.from(profile.basicInfo.created);
+	if (created.epochMilliseconds > until.getTime()) return HISTORY_FALLBACK;
+	// Account timestamps are UTC, but session queries use local wall time.
+	const start = created.toZonedDateTimeISO('UTC').toPlainDateTime().subtract({ days: 1 });
+	return Temporal.PlainDateTime.compare(start, HISTORY_FALLBACK) < 0 ? HISTORY_FALLBACK : start;
+}
 
 class PolarFlow {
 	readonly recordType = ACTIVITY_RECORD_TYPE.polarflow;
@@ -174,7 +193,8 @@ class PolarFlow {
 	async *fetchActivities(
 		user_id: string,
 		until: Date,
-		recent = false
+		recent = false,
+		onWindow?: (current: number, total: number) => void
 	): AsyncGenerator<JsonObject[]> {
 		const access_token = await this.#getAccessToken(user_id);
 		if (!access_token) throw new Error('Missing Polar Flow access token');
@@ -185,9 +205,11 @@ class PolarFlow {
 			.toZonedDateTimeISO(recent ? 'Europe/Berlin' : '+14:00')
 			.toPlainDateTime();
 		if (!recent) to = to.add({ seconds: 1 });
-		const start = recent ? to.subtract({ days: 7 }) : HISTORY_START;
-		while (Temporal.PlainDateTime.compare(to, start) > 0) {
-			const previous = to.subtract({ days: 90 });
+		const start = recent ? to.subtract({ days: 7 }) : await historyStart(user_id, until);
+		const total = Math.ceil(start.until(to).total('days') / WINDOW_DAYS);
+		for (let current = 1; current <= total; current++) {
+			if (!recent) onWindow?.(current, total);
+			const previous = to.subtract({ days: WINDOW_DAYS });
 			const from = Temporal.PlainDateTime.compare(previous, start) < 0 ? start : previous;
 			const searchParams = new URLSearchParams({
 				from: from.toString({ smallestUnit: 'second' }),

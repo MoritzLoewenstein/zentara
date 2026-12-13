@@ -385,7 +385,18 @@ export async function importActivityHistory(payload: JsonValue, jobId: string): 
 	const { userId, provider, connection, until, recent } = payloadSchema.parse(payload);
 	if ((await connectionKey(prisma, userId, provider)) !== connection) return;
 	const integration = provider === 'strava' ? strava : polarflow;
-	for await (const activities of integration.fetchActivities(userId, new Date(until), recent)) {
+	const onWindow = (current: number, total: number) => {
+		const job = queue.running(jobId);
+		if (!job) return;
+		job.progress = { current, total };
+		notifyActivityChange(userId, 'status');
+	};
+	for await (const activities of integration.fetchActivities(
+		userId,
+		new Date(until),
+		recent,
+		onWindow
+	)) {
 		const records = activities.map((activity) => {
 			if (provider === 'strava') return stravaRecord(activity);
 			const data = polarActivity.parse(activity);

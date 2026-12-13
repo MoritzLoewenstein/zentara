@@ -78,7 +78,7 @@ export async function getActivityStatus(userId: string) {
 				where: { userId, recordType: ACTIVITY_RECORD_TYPE[provider] }
 			});
 			async function sync(kind: 'history' | 'automatic') {
-				if (!connection) return { pending: null, retryAt: null, last: null };
+				if (!connection) return { pending: null, retryAt: null, last: null, progress: null };
 				const history = kind === 'history';
 				const job = await tx.queueJob.findFirst({
 					where: {
@@ -89,8 +89,10 @@ export async function getActivityStatus(userId: string) {
 					select: { id: true, availableAt: true }
 				});
 				const retryAt = job && job.availableAt.getTime() > Date.now() ? job.availableAt : null;
+				const running = job && queue.running(job.id);
 				return {
-					pending: !job ? null : retryAt ? 'retry' : queue.isRunning(job.id) ? 'running' : 'queued',
+					pending: !job ? null : retryAt ? 'retry' : running ? 'running' : 'queued',
+					progress: running?.progress ?? null,
 					retryAt,
 					last: await readOutcome(tx, userId, `${provider}.sync.${kind}`, connection)
 				};

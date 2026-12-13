@@ -13,10 +13,10 @@ export type OnFinished = (
 
 class Queue {
 	#started = false;
-	#runningId: string | null = null;
+	#running: { id: string; progress?: { current: number; total: number } } | null = null;
 
-	isRunning(id: string) {
-		return this.#runningId === id;
+	running(id: string) {
+		return this.#running?.id === id ? this.#running : null;
 	}
 
 	/** A key coalesces pending/running jobs of the same type. attemptsMax includes the first try. */
@@ -58,7 +58,7 @@ class Queue {
 			} catch (error) {
 				console.error('queue: worker error', error);
 			} finally {
-				this.#runningId = null;
+				this.#running = null;
 				setTimeout(tick, ran ? 0 : 1_000).unref();
 			}
 		};
@@ -76,7 +76,7 @@ class Queue {
 		});
 		if (!job) return false;
 
-		this.#runningId = job.id;
+		this.#running = { id: job.id };
 		onChange?.(job);
 		const where = { id: job.id };
 		let outcome: 'success' | 'failed' = 'success';

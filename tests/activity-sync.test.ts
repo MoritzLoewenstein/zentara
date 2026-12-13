@@ -445,13 +445,40 @@ it('imports an older Polar session across empty windows without skipping or repe
 		},
 		{ timeout: 3_000 }
 	);
-	expect(windows.at(-1)?.from).toBe(Date.UTC(2000, 0, 1));
+	expect(windows.at(-1)?.from).toBe(Date.UTC(2013, 0, 1));
 	for (const [i, { from, to }] of windows.entries()) {
 		expect(to - from).toBeGreaterThan(0);
 		expect(to - from).toBeLessThanOrEqual(90 * 86_400_000);
 		const next = windows[i + 1];
 		if (next) expect(next.to).toBe(from);
 	}
+
+	// A stored account date limits a resync even when every window is empty.
+	vi.setSystemTime(new Date('2026-03-30T22:10:00Z'));
+	await prisma.oAuthConnection.update({
+		where: { userId_provider: { userId: 'user-2', provider: 'polarflow' } },
+		data: {
+			expiresAt: new Date(Date.now() + 60_000),
+			externalAccountInfo: { basicInfo: { created: '2025-12-30T01:00:00+02:00' } }
+		}
+	});
+	windows.length = 0;
+	const progress: unknown[] = [];
+	const listSessions = globalThis.fetch;
+	vi.stubGlobal('fetch', async (url: URL) => {
+		progress.push((await getActivityStatus('user-2')).polarflow.history.progress);
+		return listSessions(url);
+	});
+	await enqueueActivityHistory('user-2', 'polarflow');
+	await vi.waitFor(async () => expect(await prisma.queueJob.count()).toBe(0), { timeout: 3000 });
+	expect(progress).toEqual([
+		{ current: 1, total: 2 },
+		{ current: 2, total: 2 }
+	]);
+	expect((await getActivityStatus('user-2')).polarflow.history.progress).toBeNull();
+	expect(windows).toHaveLength(2);
+	expect(windows[1].from).toBe(Date.UTC(2025, 11, 28, 23));
+	expect(windows[1].to).toBe(windows[0].from);
 });
 
 it('combines only unique cross-provider matches and keeps activities without routes', async () => {

@@ -36,14 +36,19 @@
 					<td>
 						{#if sync.retryAt}
 							<span class="indicator retry">retry scheduled</span>
-						{:else if sync.pending === 'running'}
+						{:else if sync.pending}
 							<span class="indicator running">
 								{kind === 'history' ? 'importing' : 'syncing'}<span class="dots" aria-hidden="true">
 									...
 								</span>
+								{#if sync.progress}
+									{@const { current, total } = sync.progress}
+									{@const width = Math.max(2, String(total).length)}
+									<span>
+										({String(current).padStart(width, '0')}/{String(total).padStart(width, '0')})
+									</span>
+								{/if}
 							</span>
-						{:else if sync.pending === 'queued'}
-							<span class="indicator">pending</span>
 						{:else if sync.last?.outcome === 'failed'}
 							<span class="indicator failed">
 								failed at <time datetime={sync.last.at}>{date.format(new Date(sync.last.at))}</time>

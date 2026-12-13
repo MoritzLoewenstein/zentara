@@ -78,6 +78,8 @@ The dashboard works without provider credentials. To enable a provider, register
 
 Strava also needs to reach `/api/webhook/strava` over HTTPS. Production polls Polar every five minutes. In Settings → integrations, connect your account and check history imports and automatic syncs separately. Open Activities to see the latest 50 entries. Scroll down to load more.
 
+Polar history imports scan 90-day windows back to one day before account creation, no earlier than January 2013. If the profile lacks a usable creation date, Zentara starts at that January 2013 cutoff. Older migrated workouts may fall outside the range. The counter shows the current window and total windows, including empty ones. Scheduled updates check only the last seven days.
+
 Disconnecting stops future syncs but keeps imported activities and route data. To remove local copies, use **delete activities** for that provider. This does not delete the original workouts. Disconnect first if you also want to stop new imports.
 
 ## backup and restore

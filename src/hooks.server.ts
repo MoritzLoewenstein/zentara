@@ -1,4 +1,4 @@
-import type { HandleServerError, ServerInit } from '@sveltejs/kit/hooks';
+import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit/hooks';
 import { db } from '#lib/server/db.ts';
 import strava from '#lib/server/strava.ts';
 import { dev } from '$app/env';
@@ -12,6 +12,15 @@ import {
 	importStravaActivity,
 	pollPolarActivities
 } from '#lib/server/activity_sync.ts';
+
+export const handle: Handle = async ({ event, resolve }) => {
+	const response = await resolve(event);
+	// Proxy compression can buffer live progress until the import is over.
+	if (response.headers.get('content-type') === 'text/event-stream') {
+		response.headers.set('content-encoding', 'identity');
+	}
+	return response;
+};
 
 export const init: ServerInit = async () => {
 	db.init();
