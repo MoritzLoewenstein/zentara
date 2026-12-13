@@ -93,6 +93,60 @@ it('isolates live updates by user and view and coalesces bursts without losing a
 	expect((await status.next()).done).toBe(true);
 });
 
+it('logs only safe signature rejection details without changing webhook responses', async () => {
+	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+	const body = JSON.stringify({
+		object_type: 'athlete',
+		aspect_type: 'update',
+		private_data: 'must-not-appear-in-logs'
+	});
+	const now = Date.now() / 1000;
+	const sign = (timestamp: number, secret = 'test-secret', raw = body) =>
+		`t=${timestamp},v1=${createHmac('sha256', secret).update(`${timestamp}.${raw}`).digest('hex')}`;
+	const cases = [
+		{ header: '', reason: 'missing_or_empty_header', ageSeconds: null },
+		{ header: 'untrusted-header-content', reason: 'missing_signature_fields', ageSeconds: null },
+		{ header: 't=NaN,v1=untrusted-digest', reason: 'invalid_timestamp', ageSeconds: null },
+		{ header: sign(now - 301), reason: 'timestamp_out_of_range', ageSeconds: 301 },
+		{ header: sign(now + 301), reason: 'timestamp_out_of_range', ageSeconds: -301 },
+		{ header: `t=${now},v1=short`, reason: 'invalid_signature_length', ageSeconds: 0 },
+		{ header: sign(now, 'different-secret'), reason: 'digest_mismatch', ageSeconds: 0 },
+		{ header: sign(now, 'test-secret', body + ' '), reason: 'digest_mismatch', ageSeconds: 0 }
+	];
+	const deliver = (header: string | null) => {
+		const headers = new Headers({ 'content-type': 'application/json' });
+		if (header !== null) headers.set('x-strava-signature', header);
+		return POST({
+			request: new Request('https://zentara.example.test/api/webhook/strava', {
+				method: 'POST',
+				headers,
+				body
+			})
+		} as Parameters<typeof POST>[0]);
+	};
+	try {
+		expect((await deliver(null)).status).toBe(404);
+		expect(warn.mock.calls).toEqual([
+			['strava webhook: missing signature', { headerPresent: false }]
+		]);
+		for (const { header, reason, ageSeconds } of cases) {
+			warn.mockClear();
+			expect((await deliver(header)).status).toBe(401);
+			// Exact log contents exclude credentials, signature bytes and payload fields.
+			expect(warn.mock.calls).toEqual([
+				['strava webhook: invalid signature', { reason, headerPresent: true, ageSeconds }]
+			]);
+		}
+		warn.mockClear();
+		for (const age of [-300, 0, 300]) {
+			expect((await deliver(sign(now - age))).status).toBe(200);
+		}
+		expect(warn).not.toHaveBeenCalled();
+	} finally {
+		warn.mockRestore();
+	}
+});
+
 it('creates, updates and deletes only the matching Strava activity through the webhook queue', async () => {
 	const userId = 'webhook-user';
 	const athleteId = '9007199254740997';

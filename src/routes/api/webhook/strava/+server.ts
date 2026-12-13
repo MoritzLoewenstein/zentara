@@ -27,12 +27,12 @@ const activityIds = z.object({ owner_id: id, object_id: id });
 export const POST: RequestHandler = async ({ request }) => {
 	const signature = request.headers.get('x-strava-signature');
 	if (signature === null) {
+		console.warn('strava webhook: missing signature', { headerPresent: false });
 		return new Response(null, { status: 404 });
 	}
 
 	const rawBody = await request.text();
 	if (!strava.verifyWebhookSignature(signature, rawBody)) {
-		console.warn('strava webhook: invalid signature');
 		return new Response(null, { status: 401 });
 	}
 

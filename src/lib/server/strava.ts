@@ -259,8 +259,20 @@ class Strava {
 	 * Verify the webhook POST body against `X-Strava-Signature` (`t=<unix>,v1=<hex>`).
 	 */
 	verifyWebhookSignature(signatureHeader: string | null, rawBody: string): boolean {
-		if (!signatureHeader || !STRAVA_CLIENT_SECRET) {
+		// Only log fixed reasons and numeric age, never the header, body or either digest.
+		const reject = (reason: string, ageSeconds: number | null = null) => {
+			console.warn('strava webhook: invalid signature', {
+				reason,
+				headerPresent: signatureHeader !== null,
+				ageSeconds
+			});
 			return false;
+		};
+		if (!signatureHeader) {
+			return reject('missing_or_empty_header');
+		}
+		if (!STRAVA_CLIENT_SECRET) {
+			return reject('missing_client_secret');
 		}
 		const parts: Record<string, string> = {};
 		for (const piece of signatureHeader.split(',')) {
@@ -270,10 +282,12 @@ class Strava {
 		}
 		const t = parts.t;
 		const v1 = parts.v1;
-		if (!t || !v1) return false;
+		if (!t || !v1) return reject('missing_signature_fields');
 		const tNum = Number(t);
-		if (!Number.isFinite(tNum) || Math.abs(Date.now() / 1000 - tNum) > 300) {
-			return false;
+		if (!Number.isFinite(tNum)) return reject('invalid_timestamp');
+		const ageSeconds = Date.now() / 1000 - tNum;
+		if (Math.abs(ageSeconds) > 300) {
+			return reject('timestamp_out_of_range', Math.round(ageSeconds));
 		}
 
 		const expected = createHmac('sha256', STRAVA_CLIENT_SECRET)
@@ -281,8 +295,9 @@ class Strava {
 			.digest('hex');
 		const a = Buffer.from(v1);
 		const b = Buffer.from(expected);
-		if (a.length !== b.length) return false;
-		return timingSafeEqual(a, b);
+		if (a.length !== b.length) return reject('invalid_signature_length', Math.round(ageSeconds));
+		if (!timingSafeEqual(a, b)) return reject('digest_mismatch', Math.round(ageSeconds));
+		return true;
 	}
 
 	async fetchActivity(user_id: string, activity_id: string): Promise<JsonObject | null> {
