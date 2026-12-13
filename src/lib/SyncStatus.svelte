@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { dev } from '$app/env';
 	import RelativeTime from './RelativeTime.svelte';
 	import type { OAuthProvider } from './server/oauth_connection';
 	import type { getActivityStatus } from './server/activity_status';
@@ -78,8 +79,10 @@
 					on activity changes
 				{:else if status.nextUpdate}
 					<RelativeTime at={status.nextUpdate} />
-				{:else}
+				{:else if dev}
 					off in development
+				{:else}
+					schedule unavailable
 				{/if}
 			</td>
 		</tr>
@@ -145,9 +148,12 @@
 	.retry::before {
 		content: '';
 		display: inline-block;
-		width: 9px;
-		height: 9px;
+		box-sizing: border-box;
+		width: var(--status-dot-size);
+		height: var(--status-dot-size);
+		vertical-align: middle;
 		border: 1px solid var(--blue);
+		border-radius: 50%;
 		background: var(--green);
 		margin-right: 7px;
 	}

@@ -346,6 +346,7 @@
 
 <style>
 	.connections {
+		--status-dot-size: 13px;
 		display: grid;
 		gap: 0.75rem;
 	}
@@ -438,9 +439,10 @@
 	.status-dot {
 		box-sizing: border-box;
 		flex-shrink: 0;
-		width: 1lh;
-		height: 1lh;
+		width: var(--status-dot-size);
+		height: var(--status-dot-size);
 		border: 1px solid var(--blue);
+		border-radius: 50%;
 	}
 
 	@media (max-width: 480px) {

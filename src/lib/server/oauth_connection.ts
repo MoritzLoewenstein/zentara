@@ -136,6 +136,7 @@ export async function getOauthConnections(user_id: string) {
 	const connections = await prisma.oAuthConnection.findMany({
 		where: {
 			userId: user_id,
+			externalAccountId: { not: '' },
 			accessToken: {
 				not: null
 			},

@@ -5,6 +5,7 @@ import { prisma } from '../src/lib/server/db';
 import queue from '../src/lib/server/queue';
 import { activityChanges, notifyActivityChange } from '../src/lib/server/activity_changes';
 import { getActivityStatus, recordSyncOutcome } from '../src/lib/server/activity_status';
+import { getOauthConnections } from '../src/lib/server/oauth_connection';
 import strava from '../src/lib/server/strava';
 import { GET, POST } from '../src/routes/api/webhook/strava/+server';
 import {
@@ -305,6 +306,22 @@ it('imports all Strava pages and updates the same activity IDs on a history resy
 		},
 		{ timeout: 3_000 }
 	);
+});
+
+it('offers reconnection when Polar tokens have no provider account ID', async () => {
+	const userId = 'incomplete';
+	await prisma.user.create({
+		data: {
+			id: userId,
+			email: 'incomplete@example.test',
+			password: 'test',
+			oauthConnections: {
+				create: { provider: 'polarflow', accessToken: 'access', refreshToken: 'refresh' }
+			}
+		}
+	});
+	expect(await getOauthConnections(userId)).toEqual([]);
+	expect((await getActivityStatus(userId)).polarflow.connected).toBe(false);
 });
 
 it('polls each connected Polar account once for seven local days across the clock change', async () => {

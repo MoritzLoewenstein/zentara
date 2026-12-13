@@ -170,16 +170,21 @@
 
 	header {
 		display: flex;
-		justify-content: space-between;
-		align-items: flex-start;
-		gap: 0.5rem;
+	}
+
+	header::after {
+		content: '';
+		flex: 1 0 0.5rem;
+		border-bottom: 1px dotted var(--blue);
 	}
 
 	button.close {
+		order: 1;
 		flex-shrink: 0;
 		min-height: 44px;
 		line-height: 0;
 		border-top: 0;
+		border-right: 0;
 	}
 
 	.tabs {
