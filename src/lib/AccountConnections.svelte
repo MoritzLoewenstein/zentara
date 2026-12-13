@@ -204,6 +204,7 @@
 			{#if connection || canDelete || deleteState[id] !== null}
 				<div
 					class="manage"
+					class:joined={!!connection}
 					id={`integration-settings-${id}`}
 					hidden={!!connection && managing !== id}
 				>
@@ -342,18 +343,18 @@
 	.connections {
 		--status-dot-size: 13px;
 		display: grid;
-		gap: 0.75rem;
+		gap: 1.375rem;
 	}
 
-	.provider {
-		border: 1px solid var(--blue);
+	.provider + .provider {
+		border-top: 2px dotted var(--blue);
+		padding-top: 1.375rem;
 	}
 
 	.summary,
 	.setting {
 		align-items: center;
 		gap: 0.625rem 1rem;
-		padding: 0.875rem;
 	}
 
 	.summary {
@@ -364,6 +365,7 @@
 
 	.setting {
 		--min-action-width: min(7rem, 48%);
+		padding: 0.875rem;
 		display: grid;
 		grid-template-columns:
 			minmax(min(16rem, 100% - var(--min-action-width) - 1rem), 1fr)
@@ -453,11 +455,17 @@
 
 	.manage {
 		background: var(--offwhite);
-		border-top: 1px solid var(--blue);
+		border: 1px solid var(--blue);
+		margin-top: 0.625rem;
+	}
+
+	.manage.joined {
+		border-top: none;
+		margin-top: 0;
 	}
 
 	.setting + .setting {
-		border-top: 1px solid var(--blue);
+		border-top: 1px dotted color-mix(in srgb, var(--blue) 55%, transparent);
 	}
 
 	.setting p,
@@ -472,6 +480,7 @@
 	}
 
 	.feedback:empty,
+	.manage:has(> .setting:only-child > .feedback:only-child:empty),
 	.setting:has(> .feedback:only-child:empty) {
 		display: none;
 	}
