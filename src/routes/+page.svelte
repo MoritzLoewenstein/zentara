@@ -6,7 +6,6 @@
 	import Activities from '#lib/Activities.svelte';
 	import Account from '#lib/Account.svelte';
 	import { page } from '$app/state';
-	import { page_idx } from '#lib/client/page.svelte.js';
 
 	const activity = $derived(page.url.searchParams.get('activity'));
 </script>
@@ -19,13 +18,11 @@
 		<Page>
 			<Dashboard />
 		</Page>
-		{#if page.data.oauth_connections.length || page.data.hasActivities || activity}
+		{#if page.data.oauth_connections.length || page.data.activities.items.length || activity}
 			<Page>
-				{#if page_idx.value === 1}
-					{#key page.data.oauth_connections}
-						<Activities />
-					{/key}
-				{/if}
+				{#key page.data.activities}
+					<Activities initial={page.data.activities} />
+				{/key}
 			</Page>
 		{/if}
 		<Page>Seite 3</Page>

@@ -16,8 +16,6 @@
 
 	const { history, automatic, lastSuccess } = $derived(status);
 	const date = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeStyle: 'short' });
-	const historyFailed = $derived(!history.pending && history.last?.outcome === 'failed');
-	const automaticFailed = $derived(!automatic.pending && automatic.last?.outcome === 'failed');
 </script>
 
 <table>
@@ -25,29 +23,35 @@
 	<tbody>
 		<tr>
 			<th scope="row">connection</th><td>
-				<span class="connected">connected</span>{#if accountName}
+				<span class="indicator success">connected</span>{#if accountName}
 					· {accountName}{/if}
 			</td>
 		</tr>
 		<tr><th scope="row">activities</th><td>{status.count.toLocaleString()}</td></tr>
 		{#each ['history', 'automatic'] as kind (kind)}
 			{@const sync = kind === 'history' ? history : automatic}
-			{#if kind === 'history' || sync.pending || automaticFailed}
+			{#if kind === 'history' || sync.pending || sync.last?.outcome === 'failed'}
 				<tr>
 					<th scope="row">{kind === 'history' ? 'history import' : 'automatic sync'}</th>
 					<td>
 						{#if sync.retryAt}
-							waiting to retry
+							<span class="indicator retry">retry scheduled</span>
 						{:else if sync.pending === 'running'}
-							<span class="running">{kind === 'history' ? 'importing…' : 'syncing…'}</span>
+							<span class="indicator running">
+								{kind === 'history' ? 'importing' : 'syncing'}<span class="dots" aria-hidden="true">
+									...
+								</span>
+							</span>
 						{:else if sync.pending === 'queued'}
-							queued
+							<span class="indicator">pending</span>
 						{:else if sync.last?.outcome === 'failed'}
-							<span class="failed">
+							<span class="indicator failed">
 								failed at <time datetime={sync.last.at}>{date.format(new Date(sync.last.at))}</time>
 							</span>
 						{:else}
-							{sync.last ? 'complete' : 'not recorded'}
+							<span class="indicator" class:success={!!sync.last}>
+								{sync.last ? 'complete' : 'not started'}
+							</span>
 						{/if}
 					</td>
 				</tr>
@@ -55,7 +59,7 @@
 					<tr>
 						<th scope="row">{kind} retry</th>
 						<td>
-							<time class="retry" datetime={sync.retryAt.toISOString()}>
+							<time datetime={sync.retryAt.toISOString()}>
 								{date.format(sync.retryAt)}
 							</time>
 						</td>
@@ -88,18 +92,6 @@
 		</tr>
 	</tbody>
 </table>
-{#if history.pending === 'queued'}
-	<p>History import will start automatically.</p>
-{:else if history.pending === 'running'}
-	<p>You can close Settings. The import will continue in the background.</p>
-{:else if historyFailed || (automaticFailed && provider === 'strava' && !history.pending)}
-	<p>Some activities may be missing. Open manage → sync history to try again.</p>
-{/if}
-{#if history.retryAt || automatic.retryAt}
-	<p>Zentara will retry automatically.</p>
-{:else if automaticFailed && status.nextUpdate}
-	<p>Zentara will try again at the next check.</p>
-{/if}
 
 <style>
 	table {
@@ -143,9 +135,7 @@
 	tr + tr > * {
 		border-top: 1px dotted color-mix(in srgb, var(--blue) 55%, transparent);
 	}
-	.connected::before,
-	.running::before,
-	.retry::before {
+	.indicator::before {
 		content: '';
 		display: inline-block;
 		box-sizing: border-box;
@@ -154,22 +144,38 @@
 		vertical-align: middle;
 		border: 1px solid var(--blue);
 		border-radius: 50%;
-		background: var(--green);
 		margin-right: 7px;
+	}
+	.success::before {
+		background: var(--green);
 	}
 	.running::before {
 		background: var(--yellow);
 	}
+	.dots {
+		display: inline-block;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.dots {
+			animation: progress 1.2s steps(3, jump-none) infinite;
+		}
+	}
+	@keyframes progress {
+		from {
+			clip-path: inset(0 66.667% 0 0);
+		}
+		to {
+			clip-path: inset(0);
+		}
+	}
 	.retry::before {
 		background: var(--orange);
 	}
+	.failed::before {
+		background: #d53535;
+	}
 	.failed {
 		color: #a13c00;
-	}
-	p {
-		font-size: 12px;
-		line-height: 1.45;
-		margin-top: 10px;
 	}
 	@media (max-width: 550px) {
 		table {

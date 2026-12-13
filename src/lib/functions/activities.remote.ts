@@ -2,7 +2,7 @@ import { getRequestEvent, query } from '$app/server';
 import { error } from '@sveltejs/kit';
 import { z } from 'zod';
 import { activityBatch } from '#lib/server/activity_sync.ts';
-import { activityChanges } from '#lib/server/activity_changes.ts';
+import { activityChanges, activityRevision } from '#lib/server/activity_changes.ts';
 import { getActivityStatus } from '#lib/server/activity_status.ts';
 import { getSessionUserInfo } from '#lib/server/session.ts';
 
@@ -28,9 +28,8 @@ export const activityStatus = query.live(async function* () {
 });
 
 export const activityUpdates = query.live(async function* () {
-	for await (const { change } of watch('activities')) {
-		// Kit suppresses identical consecutive values, including on repeated imports.
-		yield { change, revision: crypto.randomUUID() };
+	for await (const { userId, change } of watch('activities')) {
+		yield { change, revision: activityRevision(userId) };
 	}
 });
 

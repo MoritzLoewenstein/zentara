@@ -21,10 +21,14 @@
 	import { activities as readActivities, activityUpdates } from './functions/activities.remote';
 	import ExternalLink from './icons/ExternalLink.svelte';
 	import { routeSvgPoints } from './client/route_polyline';
+	import { page_idx } from './client/page.svelte.js';
 
 	type Batch = Awaited<ReturnType<typeof readActivities>>;
-	let activities = $state.raw<Batch['items']>([]);
-	let next = $state.raw<Batch['next']>(null);
+	const { initial }: { initial: Batch & { revision: string } } = $props();
+	let activities = $state.raw(untrack(() => initial.items));
+	let next = $state.raw(untrack(() => initial.next));
+	let revision = untrack(() => initial.revision);
+	const active = $derived(page_idx.value === 1);
 	let pending = $state(false);
 	let failed = $state(false);
 	let sentinel = $state<HTMLDivElement>();
@@ -33,7 +37,6 @@
 	const updates = activityUpdates();
 	let stale = $state(false);
 	let reload = false;
-	let initialized = $state(false);
 
 	async function read(detail: string | null, after?: Batch['next']) {
 		const request = readActivities(detail ? { detail } : { after: after ?? undefined });
@@ -71,7 +74,7 @@
 	}
 
 	async function changed(change: Awaited<typeof updates>['change']) {
-		if (id || change === 'reset' || !activities.length || window.scrollY < 40) {
+		if (!active || id || change === 'reset' || !activities.length || window.scrollY < 40) {
 			stale = true;
 			await load(true);
 			return;
@@ -96,27 +99,23 @@
 	}
 
 	$effect(() => {
-		if (!initialized) return;
 		const detail = id;
 		untrack(() => {
 			failed = false;
 			selected = activities.find((a) => a.id === detail || (detail && a.polarRecordId === detail));
-			if (detail ? !selected || stale : !activities.length || stale) void load(true);
+			if ((detail && !selected) || stale) void load(true);
 		});
 	});
 
 	$effect(() => {
-		// Subscribe before the first read so we don't miss a concurrent import.
 		const update = updates.current;
-		if (!update && !updates.error) return;
-		untrack(() => {
-			if (initialized && update) void changed(update.change);
-			initialized = true;
-		});
+		if (!update || update.revision === revision) return;
+		revision = update.revision;
+		untrack(() => void changed(update.change));
 	});
 
 	$effect(() => {
-		if (!sentinel || !next || failed || pending || id) return;
+		if (!active || !sentinel || !next || failed || pending || id) return;
 		const observer = new IntersectionObserver(
 			([entry]) => {
 				if (entry.isIntersecting) void load();
@@ -153,7 +152,7 @@
 			</button>
 		</p>
 	{/if}
-	{#if stale && !id && activities.length && !failed && !pending}
+	{#if active && stale && !id && activities.length && !failed && !pending}
 		<button
 			class="latest"
 			onclick={() => {
@@ -207,7 +206,7 @@
 					</nav>
 				</div>
 			</article>
-		{:else if initialized && !pending && !failed}<p>Activity unavailable.</p>{/if}
+		{:else if !pending && !failed}<p>Activity unavailable.</p>{/if}
 	{:else if activities.length}
 		<ul>
 			{#each activities as { id, startedAt, routePolyline, sport, distanceMeters, durationSeconds, name } (id)}
@@ -241,10 +240,10 @@
 			{/each}
 		</ul>
 		{#if next}<div bind:this={sentinel}></div>{/if}
-	{:else if initialized && !pending && !failed}
+	{:else if !pending && !failed}
 		<p>No activities yet.</p>
 	{/if}
-	{#if !initialized || pending}
+	{#if pending}
 		<p role="status">Loading activities…</p>
 	{:else if failed}
 		<p role="alert">

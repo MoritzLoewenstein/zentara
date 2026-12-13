@@ -51,7 +51,7 @@
 		if (
 			changed ||
 			(!current.length &&
-				untrack(() => page.data.hasActivities) &&
+				untrack(() => page.data.activities.items.length) &&
 				!snapshot.strava.count &&
 				!snapshot.polarflow.count)
 		) {
@@ -147,7 +147,7 @@
 	{/if}
 	{#each providers as { id, name, logo } (id)}
 		{@const connection = connections.find((conn) => conn.provider === id)}
-		{@const status = statuses?.current?.[id]}
+		{@const status = (statuses?.current ?? page.data.syncStatus)[id]}
 		{@const canDelete = (status?.count ?? 0) > 0}
 		<section class="provider" aria-labelledby={`integration-title-${id}`}>
 			<div class="summary">
@@ -188,13 +188,7 @@
 				{/if}
 				{#if connection}
 					<div class="feedback" aria-live="polite">
-						{#if status}
-							<SyncStatus provider={id} accountName={connection.accountName} {status} />
-						{:else}
-							<p>
-								connected · {statuses?.error ? 'sync status unavailable' : 'checking sync status…'}
-							</p>
-						{/if}
+						<SyncStatus provider={id} accountName={connection.accountName} {status} />
 					</div>
 				{/if}
 				{#if !connection && disconnectResult[id] === 'success'}

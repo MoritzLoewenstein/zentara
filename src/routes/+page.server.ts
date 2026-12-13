@@ -11,32 +11,33 @@ import { getDashboard } from '#lib/server/dashboard.ts';
 import type { Actions, PageServerLoad } from './$types';
 import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
 import { getOauthConnections } from '#lib/server/oauth_connection.ts';
-import { prisma } from '#lib/server/db.ts';
+import { activityBatch } from '#lib/server/activity_sync.ts';
+import { activityRevision } from '#lib/server/activity_changes.ts';
+import { getActivityStatus } from '#lib/server/activity_status.ts';
 import { getUnauthorizedData } from '#lib/server/unauthorized.ts';
-import { ACTIVITY_RECORD_TYPE } from '#lib/shared/types.ts';
 
 export const load = (async ({ cookies, url, depends }) => {
 	const user = await getCurrentUser(cookies);
 	if (!user) return { user: null, account: await getUnauthorizedData(url.searchParams) };
 	depends('app:integrations');
 
-	const [recovery_code_count, dashboard, user_invites, oauth_connections, activity] =
+	const revision = activityRevision(user.id);
+	const [recovery_code_count, dashboard, user_invites, oauth_connections, activities, syncStatus] =
 		await Promise.all([
 			getRecoveryCodeCount(user.id),
 			getDashboard(user.id),
 			user.is_admin ? getUserInvites(user.id) : [],
 			getOauthConnections(user.id),
-			prisma.userRecord.findFirst({
-				where: { userId: user.id, recordType: { in: Object.values(ACTIVITY_RECORD_TYPE) } },
-				select: { id: true }
-			})
+			activityBatch(user.id),
+			getActivityStatus(user.id)
 		]);
 	return {
 		user,
 		dashboard,
 		user_invites,
 		oauth_connections,
-		hasActivities: !!activity,
+		activities: { ...activities, revision },
+		syncStatus,
 		recovery_code_count
 	};
 }) satisfies PageServerLoad;

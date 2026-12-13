@@ -1,10 +1,12 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { prisma } from '../src/lib/server/db';
+import { enqueueActivityHistory } from '../src/lib/server/activity_sync';
 import { createRecoveryCodes, useRecoveryCode } from '../src/lib/server/user_recovery';
 import { actions, load } from '../src/routes/+page.server';
 import { ACTIVITY_RECORD_TYPE } from '../src/lib/shared/types';
 
+vi.mock('$app/env', () => ({ dev: false }));
 vi.mock('$app/env/private', () => ({ ORIGIN: 'https://zentara.example.test' }));
 // Keep real salted hashes and verification without production memory cost in the test runner.
 vi.mock('argon2', async () => {
@@ -84,7 +86,7 @@ it('issues codes on registration only and keeps them usable after reload and log
 		expect(page).toMatchObject({
 			user: { is_admin: true },
 			recovery_code_count: 5,
-			hasActivities: false
+			activities: { items: [], next: null }
 		});
 		expect(page).not.toHaveProperty('recovery_codes');
 	}
@@ -131,15 +133,32 @@ it('uses the invite email, keeps admin privileges separate and scopes activity v
 	expect(await actions.invite(invited.post({ email }))).toMatchObject({ status: 403 });
 	const userId = page.user!.id;
 	await prisma.userRecord.create({ data: { userId, recordType: 'other', value: {} } });
-	expect((await invited.page()).hasActivities).toBe(false);
-	await prisma.userRecord.create({
-		data: { userId, recordType: ACTIVITY_RECORD_TYPE.strava, value: {} }
+	expect((await invited.page()).activities?.items).toEqual([]);
+	await prisma.userRecord.createMany({
+		data: Array.from({ length: 51 }, (_, i) => ({
+			userId,
+			recordType: ACTIVITY_RECORD_TYPE.strava,
+			value: { startedAt: new Date(i * 60000).toISOString() }
+		}))
 	});
-	const reload = await invited.page();
-	expect(reload.hasActivities).toBe(true);
-	expect(reload).not.toHaveProperty('activities');
+	await prisma.oAuthConnection.create({
+		data: {
+			userId,
+			provider: 'polarflow',
+			externalAccountId: '123',
+			accessToken: 'test',
+			refreshToken: 'test'
+		}
+	});
+	await enqueueActivityHistory(userId, 'polarflow');
+	const reload = await invited.page('?oauth_success=polarflow');
+	expect(reload.syncStatus?.polarflow.history.pending).toBe('queued');
+	expect(reload.activities?.items).toHaveLength(50);
+	expect(reload.activities?.items[0].startedAt).toBe('1970-01-01T00:50:00.000Z');
+	expect(reload.activities?.next?.startedAt).toBe('1970-01-01T00:01:00.000Z');
+	expect(reload.syncStatus?.strava.count).toBe(51);
 	expect(reload).not.toHaveProperty('user_record_counts');
-	expect((await admin.page()).hasActivities).toBe(false);
+	expect((await admin.page()).activities?.items).toEqual([]);
 	expect(await useRecoveryCode(address, result.recovery_codes[0])).toBe(userId);
 });
 

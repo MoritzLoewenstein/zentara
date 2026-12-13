@@ -3,8 +3,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 type Change = 'status' | 'activities' | 'reset' | { stravaId: string };
 type Listener = (change: Change) => void;
 const listeners = new Map<string, Set<Listener>>();
+const initialRevision = crypto.randomUUID();
+const revisions = new Map<string, string>();
+
+// Detect imports committed between the server page read and the live subscription.
+export function activityRevision(userId: string) {
+	return revisions.get(userId) ?? initialRevision;
+}
 
 export function notifyActivityChange(userId: string, change: Change) {
+	if (change !== 'status') revisions.set(userId, crypto.randomUUID());
 	listeners.get(userId)?.forEach((notify) => notify(change));
 }
 
