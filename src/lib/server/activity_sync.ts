@@ -146,6 +146,8 @@ const stravaActivity = z.object({
 	id: z.number().optional(),
 	id_str: z.string().regex(/^\d+$/).optional(),
 	start_date: z.string().optional(),
+	start_date_local: z.string().nullish(),
+	location_city: z.string().trim().nullish(),
 	name: z.string().optional(),
 	sport_type: z.string().optional(),
 	elapsed_time: z.number().optional(),
@@ -163,6 +165,13 @@ const polarActivity = z.object({
 	durationMillis: z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)]).nullish(),
 	distanceMeters: z.number().nullish()
 });
+
+// Strava appends Z to start_date_local even though it represents wall time.
+const localStart = z.iso
+	.datetime({ local: true, offset: true })
+	.transform((value) => value.replace(/(Z|[+-]\d\d:\d\d)$/, ''))
+	.nullish()
+	.catch(null);
 
 function startedAt(value?: string, offsetMinutes?: number): string | null {
 	if (!value) return null;
@@ -183,6 +192,8 @@ function stravaRecord(activity: unknown) {
 		id,
 		value: {
 			startedAt: startedAt(data.start_date),
+			localStart: localStart.parse(data.start_date_local) ?? null,
+			city: data.location_city || null,
 			name: data.name ?? null,
 			sport: data.sport_type ?? null,
 			durationSeconds: data.elapsed_time ?? null,
@@ -196,7 +207,8 @@ const storedActivity = z.object({
 	name: z.string().nullable().default(null),
 	durationSeconds: z.number().nullable().default(null),
 	startedAt: z.iso.datetime().nullable().default(null),
-	polarDate: z.iso.date().nullish(),
+	localStart,
+	city: z.string().nullish(),
 	routePolyline: z.string().nullable().default(null),
 	sport: z.string().nullable().default(null),
 	distanceMeters: z.number().nullable().default(null)
@@ -250,13 +262,6 @@ export function pairActivities(records: ActivityRecord[]) {
 			const { data } = storedActivity.safeParse(value);
 			if (!data) return [];
 			const polar = recordType === polarflow.recordType;
-			// Older imports kept only the instant. Use the dashboard timezone for those.
-			if (polar && !data.polarDate && data.startedAt) {
-				data.polarDate = Temporal.Instant.from(data.startedAt)
-					.toZonedDateTimeISO('Europe/Berlin')
-					.toPlainDate()
-					.toString();
-			}
 			// AccessLink sport IDs are often numeric references, not display names.
 			if (polar && data.sport && /^\d+$/.test(data.sport)) data.sport = null;
 			return [
@@ -299,8 +304,9 @@ export function pairActivities(records: ActivityRecord[]) {
 			{
 				...activity,
 				polarId: polar.polarId,
-				polarDate: polar.polarDate,
 				polarRecordId: polar.id,
+				// Keep the displayed day and Polar diary link together across midnight.
+				localStart: polar.localStart ?? activity.localStart,
 				name: activity.name ?? polar.name,
 				sport: activity.sport ?? polar.sport,
 				distanceMeters: activity.distanceMeters ?? polar.distanceMeters,
@@ -413,7 +419,7 @@ export async function importActivityHistory(payload: JsonValue, jobId: string): 
 				id: data.identifier.id,
 				value: {
 					startedAt: startedAt(data.startTime, data.timezoneOffsetMinutes ?? undefined),
-					polarDate: z.iso.date().safeParse(data.startTime?.slice(0, 10)).data ?? null,
+					localStart: localStart.parse(data.startTime) ?? null,
 					name: data.name ?? null,
 					sport: data.sport?.id ?? null,
 					durationSeconds: data.durationMillis == null ? null : data.durationMillis / 1_000,

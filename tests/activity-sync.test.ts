@@ -316,6 +316,8 @@ it('imports all Strava pages and updates the same activity IDs on a history resy
 							id_str: `900719925474099${page + 2}`,
 							name: `${prefix} ${page}`,
 							start_date: '2014-08-01T09:23:00Z',
+							start_date_local: page === 1 ? '2014-07-31T23:23:00Z' : undefined,
+							location_city: page === 1 ? 'Honolulu' : null,
 							map: page === 1 ? { summary_polyline: '??gEgEfEoK' } : { summary_polyline: null }
 						}
 					]
@@ -354,8 +356,20 @@ it('imports all Strava pages and updates the same activity IDs on a history resy
 			const updated = await readActivities();
 			expect(updated.map((record) => record.id)).toEqual(initial.map((record) => record.id));
 			expect(updated.map((record) => record.value)).toMatchObject([
-				{ name: 'updated 1', startedAt: '2014-08-01T09:23:00.000Z', routePolyline: '??gEgEfEoK' },
-				{ name: 'updated 2', startedAt: '2014-08-01T09:23:00.000Z', routePolyline: null }
+				{
+					name: 'updated 1',
+					startedAt: '2014-08-01T09:23:00.000Z',
+					localStart: '2014-07-31T23:23:00',
+					city: 'Honolulu',
+					routePolyline: '??gEgEfEoK'
+				},
+				{
+					name: 'updated 2',
+					startedAt: '2014-08-01T09:23:00.000Z',
+					localStart: null,
+					city: null,
+					routePolyline: null
+				}
 			]);
 		},
 		{ timeout: 3_000 }
@@ -496,7 +510,7 @@ it('imports an older Polar session across empty windows without skipping or repe
 					value: {
 						name: 'Old Polar workout',
 						startedAt: '2015-02-02T21:30:00.000Z',
-						polarDate: '2015-02-03'
+						localStart: '2015-02-03T00:30:00'
 					}
 				}
 			]);
@@ -553,7 +567,7 @@ it('combines only unique cross-provider matches and keeps activities without rou
 			...run,
 			sport: 'RUNNING',
 			startedAt: '2026-03-01T07:00:28.000Z',
-			polarDate: '2026-02-28',
+			localStart: '2026-02-28T23:00:28',
 			durationSeconds: 1500
 		}
 	};
@@ -564,7 +578,12 @@ it('combines only unique cross-provider matches and keeps activities without rou
 				userId,
 				recordType: 'strava.activity.v1',
 				externalId: '123',
-				value: { ...run, routePolyline: 'route' }
+				value: {
+					...run,
+					localStart: '2026-03-01T08:00:00',
+					city: 'Seattle',
+					routePolyline: 'route'
+				}
 			},
 			{ ...polar, externalId: 'different', value: { ...run, distanceMeters: 8000 } },
 			{ ...polar, externalId: 'unknown', value: { name: 'Indoor' } }
@@ -575,7 +594,8 @@ it('combines only unique cross-provider matches and keeps activities without rou
 		expect.objectContaining({
 			stravaId: '123',
 			polarId: 'polar-run',
-			polarDate: '2026-02-28',
+			localStart: '2026-02-28T23:00:28',
+			city: 'Seattle',
 			routePolyline: 'route',
 			durationSeconds: 1500
 		})
@@ -598,6 +618,9 @@ it('loads 50 at a time without splitting pairs or skipping tied and undated acti
 		}
 	}));
 	rows[49].value.startedAt = new Date(start - 16.5 * 3600000).toISOString();
+	// Local times across the page boundary run opposite to UTC order.
+	Object.assign(rows[48].value, { localStart: '2026-01-30T22:00:00' });
+	Object.assign(rows[49].value, { localStart: '2026-01-31T21:30:00' });
 	await prisma.userRecord.createMany({
 		data: [
 			...rows,
@@ -618,6 +641,7 @@ it('loads 50 at a time without splitting pairs or skipping tied and undated acti
 	expect(last.next).toBeNull();
 	const items = [...first.items, ...second.items, ...last.items];
 	expect(items.map((a) => a.id).sort()).toEqual(rows.map((r) => r.id));
+	expect(items[49].id).toBe(rows[48].id);
 	expect(items[50]).toMatchObject({ id: rows[49].id, polarId: 'pair' });
 	expect((await activityBatch(userId, undefined, 'polar-detail')).items).toEqual([items[50]]);
 });

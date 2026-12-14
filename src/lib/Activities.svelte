@@ -1,13 +1,14 @@
 <script module lang="ts">
-	const date = new Intl.DateTimeFormat('en-GB', {
-		day: '2-digit',
-		month: '2-digit',
-		timeZone: 'Europe/Berlin'
-	});
-	const startTime = new Intl.DateTimeFormat('en-GB', {
-		timeStyle: 'medium',
-		timeZone: 'Europe/Berlin'
-	});
+	function formats(timeZone: string) {
+		return {
+			short: new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: '2-digit', timeZone }),
+			long: new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone }),
+			time: new Intl.DateTimeFormat('en-GB', { timeStyle: 'medium', timeZone })
+		};
+	}
+	// Format wall times without shifting them into the browser's timezone.
+	const recorded = formats('UTC');
+	const berlin = formats('Europe/Berlin');
 	const kilometers = new Intl.NumberFormat('en-GB', {
 		minimumFractionDigits: 2,
 		maximumFractionDigits: 2
@@ -138,6 +139,21 @@
 	}
 </script>
 
+{#snippet activityTime(
+	startedAt: string | null,
+	localStart: string | null | undefined,
+	detail = false
+)}
+	{@const start = localStart ? new Date(`${localStart}Z`) : startedAt && new Date(startedAt)}
+	{#if start}
+		{@const format = localStart ? recorded : berlin}
+		{@const time = format.time.format(start) + (localStart ? '' : ' (Berlin)')}
+		<time datetime={localStart ?? startedAt} title={detail ? undefined : time}>
+			{detail ? `${format.long.format(start)} · ${time}` : format.short.format(start)}
+		</time>
+	{:else}Date unavailable{/if}
+{/snippet}
+
 {#snippet route(points: string)}
 	<svg viewBox="0 0 100 100" role="img" aria-label="Strava route">
 		<polyline {points} />
@@ -167,17 +183,15 @@
 		<a class="back" href={resolve('/')}>← All activities</a>
 		{#if selected}
 			{@const points = selected.routePolyline && routeSvgPoints(selected.routePolyline)}
-			{@const start = selected.startedAt && new Date(selected.startedAt)}
 			{@const direct = selected.polarId && /^\d+$/.test(selected.polarId)}
-			{@const day = selected.polarDate?.split('-').reverse().join('.')}
+			{@const day = selected.localStart?.slice(0, 10).split('-').reverse().join('.')}
 			<article>
 				{#if points}{@render route(points)}{/if}
 				<div>
 					<h2>{selected.name || sportLabel(selected.sport) || 'Training session'}</h2>
-					{#if start}<time datetime={selected.startedAt}>
-							{start.toLocaleDateString('en-GB', { dateStyle: 'long', timeZone: 'Europe/Berlin' })} ·
-							{startTime.format(start)} (Berlin)
-						</time>{:else}Date unavailable{/if}
+					{@render activityTime(selected.startedAt, selected.localStart, true)}
+					{#if selected.city}
+						· {selected.city}{/if}
 					<dl>
 						{#if selected.sport && selected.name}<dt>Sport</dt>
 							<dd>{sportLabel(selected.sport)}</dd>{/if}
@@ -212,8 +226,7 @@
 		{:else if !pending && !failed}<p>Activity unavailable.</p>{/if}
 	{:else if activities.length}
 		<ul>
-			{#each activities as { id, startedAt, routePolyline, sport, distanceMeters, durationSeconds, name } (id)}
-				{@const start = startedAt ? new Date(startedAt) : null}
+			{#each activities as { id, startedAt, localStart, routePolyline, sport, distanceMeters, durationSeconds, name } (id)}
 				{@const points = routePolyline && routeSvgPoints(routePolyline)}
 				<li>
 					<a class="card" href={`${resolve('/')}?activity=${encodeURIComponent(id)}`}>
@@ -231,11 +244,10 @@
 								</span>
 							{/if}
 							<span class="detail">
-								{sport || distanceMeters !== null ? '· ' : ''}{#if start}
-									<time datetime={startedAt} title={`${startTime.format(start)} (Europe/Berlin)`}>
-										{date.format(start)}
-									</time>
-								{:else}Date unavailable{/if}
+								{sport || distanceMeters !== null ? '· ' : ''}{@render activityTime(
+									startedAt,
+									localStart
+								)}
 							</span>
 						</div>
 					</a>
