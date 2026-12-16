@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { dev } from '$app/env';
+	import ProgressDots from './ProgressDots.svelte';
 	import RelativeTime from './RelativeTime.svelte';
 	import type { OAuthProvider } from './server/oauth_connection';
 	import type { getActivityStatus } from './server/activity_status';
@@ -38,9 +39,7 @@
 							<span class="indicator retry">retry scheduled</span>
 						{:else if sync.pending}
 							<span class="indicator running">
-								{kind === 'history' ? 'importing' : 'syncing'}<span class="dots" aria-hidden="true">
-									...
-								</span>
+								{kind === 'history' ? 'importing' : 'syncing'}<ProgressDots />
 								{#if sync.progress}
 									{@const { current, total } = sync.progress}
 									{@const width = Math.max(2, String(total).length)}
@@ -156,22 +155,6 @@
 	}
 	.running::before {
 		background: var(--yellow);
-	}
-	.dots {
-		display: inline-block;
-	}
-	@media (prefers-reduced-motion: no-preference) {
-		.dots {
-			animation: progress 1.2s steps(3, jump-none) infinite;
-		}
-	}
-	@keyframes progress {
-		from {
-			clip-path: inset(0 66.667% 0 0);
-		}
-		to {
-			clip-path: inset(0);
-		}
 	}
 	.retry::before {
 		background: var(--orange);

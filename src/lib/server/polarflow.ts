@@ -17,6 +17,36 @@ import type { RouteId } from '$app/types';
 
 const HISTORY_FALLBACK = Temporal.PlainDateTime.from('2013-01-01T00:00:00');
 const WINDOW_DAYS = 90;
+const exerciseTrack = z.object({
+	startTime: z.string(),
+	routes: z.object({
+		route: z.object({
+			startTime: z.string(),
+			wayPoints: z
+				.array(
+					z.object({
+						latitude: z.number().min(-90).max(90),
+						longitude: z.number().min(-180).max(180),
+						altitude: z.number().nullish(),
+						elapsedMillis: z.coerce.number().nonnegative()
+					})
+				)
+				.min(2)
+		})
+	}),
+	samples: z
+		.object({
+			samples: z.array(
+				z.object({
+					type: z.string(),
+					intervalMillis: z.coerce.number().positive(),
+					values: z.array(z.number().nullable())
+				})
+			)
+		})
+		.nullish()
+		.catch(null)
+});
 const profileDates = z.object({
 	basicInfo: z.object({ created: z.iso.datetime({ offset: true }) })
 });
@@ -188,6 +218,51 @@ class PolarFlow {
 		);
 		const profile = response && ('accountData' in response ? response.accountData : response);
 		return profile?.basicInfo?.email ? profile : null;
+	}
+
+	async track(userId: string, id: string, localStart: string, startedAt: string) {
+		const token = await this.#getAccessToken(userId);
+		if (!token) throw new Error('Polar Flow not connected');
+		const day = Temporal.PlainDate.from(localStart);
+		const params = new URLSearchParams({
+			from: `${day}T00:00:00`,
+			to: `${day.add({ days: 1 })}T00:00:00`
+		});
+		params.append('features', 'routes');
+		params.append('features', 'samples');
+		const [ok, data] = await this.#fetch<{
+			trainingSessions?: { identifier: { id: string }; exercises?: unknown[] }[];
+		}>(token, '/training-sessions/list?' + params);
+		if (!ok) throw new Error('Polar Flow track request failed');
+		const exercises = data?.trainingSessions?.find(
+			(session) => session.identifier.id === id
+		)?.exercises;
+		if (exercises?.length !== 1) return null;
+		const exercise = exerciseTrack.safeParse(exercises[0]).data;
+		if (!exercise) return null;
+		const route = exercise.routes.route;
+		const heart = exercise.samples?.samples.find((sample) => sample.type === 'HEART_RATE');
+		// Polar reports local wall times and measures elapsedMillis from GPS lock.
+		const routeStart = Date.parse(route.startTime + 'Z');
+		const utc = Date.parse(startedAt) + routeStart - Date.parse(localStart + 'Z');
+		const delay = routeStart - Date.parse(exercise.startTime + 'Z');
+		const points = route.wayPoints.map(({ latitude, longitude, altitude, elapsedMillis }) => {
+			const bpm = heart?.values[Math.floor((delay + elapsedMillis) / heart.intervalMillis)];
+			const hr =
+				bpm && bpm > 0 && bpm <= 255
+					? `<extensions><gpxtpx:TrackPointExtension><gpxtpx:hr>${Math.round(bpm)}</gpxtpx:hr></gpxtpx:TrackPointExtension></extensions>`
+					: '';
+			const elevation = altitude == null ? '' : `<ele>${altitude}</ele>`;
+			return `<trkpt lat="${latitude}" lon="${longitude}">${elevation}<time>${new Date(utc + elapsedMillis).toISOString()}</time>${hr}</trkpt>`;
+		});
+		return new Blob(
+			[
+				'<gpx version="1.1" creator="Zentara" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1"><trk><trkseg>',
+				points.join(''),
+				'</trkseg></trk></gpx>'
+			],
+			{ type: 'application/gpx+xml' }
+		);
 	}
 
 	async *fetchActivities(

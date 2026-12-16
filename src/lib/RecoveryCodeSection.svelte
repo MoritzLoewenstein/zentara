@@ -75,9 +75,14 @@
 <style>
 	.recovery-code-text {
 		font-family: monospace;
-		letter-spacing: 0.2rem;
+		letter-spacing: clamp(0px, 4vw - 13.5px, 0.2rem);
 		position: relative;
 		line-height: 1.5rem;
+	}
+
+	.recovery-code-text button {
+		width: 44px;
+		padding-inline: 0;
 	}
 
 	.recover-code-copy {

@@ -5,6 +5,7 @@ import type { OAuthProvider } from './oauth_connection';
 import polarflow from './polarflow';
 import queue from './queue';
 import strava from './strava';
+import { sports, type Sport } from '../shared/upload';
 import { notifyActivityChange } from './activity_changes';
 import userRecord from './user_record';
 import type { Prisma } from '../../../generated/prisma/client';
@@ -228,6 +229,29 @@ function sportKey(sport: string) {
 	return aliases[key] ?? key;
 }
 
+function uploadSport(sport: string | null): Sport | '' {
+	if (!sport) return '';
+	// Polar's SportProfile IDs are numeric in AccessLink v4.
+	const key = sportKey(sport);
+	switch (key) {
+		case '1':
+		case 'roadrunning':
+		case 'jogging':
+			return 'Run';
+		case '2':
+		case 'roadcycling':
+		case 'roadbiking':
+			return 'Ride';
+		case 'mountainbiking':
+			return 'MountainBikeRide';
+		case 'gravelcycling':
+		case 'gravelbiking':
+			return 'GravelRide';
+		default:
+			return sports.find((value) => value.toLowerCase() === key) ?? '';
+	}
+}
+
 function compatible(
 	a: z.output<typeof storedActivity>,
 	b: z.output<typeof storedActivity>,
@@ -262,11 +286,13 @@ export function pairActivities(records: ActivityRecord[]) {
 			const { data } = storedActivity.safeParse(value);
 			if (!data) return [];
 			const polar = recordType === polarflow.recordType;
+			const suggestedSport = polar ? uploadSport(data.sport) : undefined;
 			// AccessLink sport IDs are often numeric references, not display names.
 			if (polar && data.sport && /^\d+$/.test(data.sport)) data.sport = null;
 			return [
 				{
 					...data,
+					suggestedSport,
 					id,
 					stravaId: polar ? null : externalId,
 					polarId: polar ? externalId : null,

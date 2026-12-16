@@ -1,4 +1,7 @@
-import { getRequestEvent, query } from '$app/server';
+import { command, getRequestEvent, query } from '$app/server';
+import { sports } from '../shared/upload';
+import strava from '../server/strava';
+import { uploadActivity } from '../server/activity_upload';
 import { error } from '@sveltejs/kit';
 import { z } from 'zod';
 import { activityBatch } from '#lib/server/activity_sync.ts';
@@ -32,6 +35,12 @@ export const activityUpdates = query.live(async function* () {
 		yield { change, revision: activityRevision(userId) };
 	}
 });
+
+export const stravaGear = query(async () => strava.gear(await reader()));
+export const uploadToStrava = command(
+	z.object({ recordId: z.string().min(1), sport: z.enum(sports), gearId: z.string().max(100) }),
+	async ({ recordId, sport, gearId }) => uploadActivity(await reader(), recordId, sport, gearId)
+);
 
 export const activities = query(
 	z.object({

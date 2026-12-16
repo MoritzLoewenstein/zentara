@@ -24,7 +24,8 @@ export const GET: RequestHandler = async ({ url, cookies }) => {
 		return redirect(HttpStatusCode.SEE_OTHER, '/?oauth_error=strava');
 	}
 
-	const success = await strava.receiveAccessToken(user.id, code);
+	const scopes = url.searchParams.get('scope')?.split(',') ?? [];
+	const success = await strava.receiveAccessToken(user.id, code, scopes.includes('activity:write'));
 	if (!success) {
 		return redirect(HttpStatusCode.SEE_OTHER, '/?oauth_error=strava');
 	}

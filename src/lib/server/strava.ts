@@ -11,11 +11,21 @@ import HttpStatusCode from '#lib/shared/HttpStatusCode.ts';
 import { dev } from '$app/env';
 import type { JsonObject } from '@prisma/client/runtime/client';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import option from './option';
 import type { RouteId } from '$app/types';
 import { ACTIVITY_RECORD_TYPE } from '#lib/shared/types.ts';
 
 const STRAVA_WEBHOOK_VERIFY_TOKEN_KEY = 'strava.webhook.verify_token';
+
+type Gear = { id: string; name: string; retired?: boolean };
+type Upload = {
+	id_str?: string;
+	id: number;
+	activity_id?: number;
+	activity_id_str?: string;
+	error?: string;
+};
 
 class Strava {
 	readonly recordType = ACTIVITY_RECORD_TYPE.strava;
@@ -30,11 +40,15 @@ class Strava {
 		await this.#registerWebhook();
 	}
 
-	async getAuthUrl(user_id: string): Promise<string> {
+	async getAuthUrl(user_id: string, upload = false): Promise<string> {
 		const url = new URL('https://www.strava.com/oauth/authorize');
 		url.searchParams.append('response_type', 'code');
 		// https://developers.strava.com/docs/authentication/#detailsaboutrequestingaccess
 		const SCOPES = ['read', 'activity:read_all', 'profile:read_all'];
+		if (upload) {
+			SCOPES.push('activity:write');
+			url.searchParams.set('approval_prompt', 'force');
+		}
 		url.searchParams.append('scope', SCOPES.join(','));
 		url.searchParams.append('client_id', STRAVA_CLIENT_ID);
 		url.searchParams.append('redirect_uri', this.#getRedirectUrl());
@@ -44,7 +58,11 @@ class Strava {
 		return url.toString();
 	}
 
-	async receiveAccessToken(user_id: string, oauth_code: string): Promise<boolean> {
+	async receiveAccessToken(
+		user_id: string,
+		oauth_code: string,
+		canUpload: boolean
+	): Promise<boolean> {
 		const searchParams = new URLSearchParams();
 		searchParams.append('client_id', STRAVA_CLIENT_ID);
 		searchParams.append('client_secret', STRAVA_CLIENT_SECRET);
@@ -80,7 +98,7 @@ class Strava {
 			body.access_token,
 			body.refresh_token,
 			body.expires_in,
-			{ id: athlete_id, profile }
+			{ id: athlete_id, profile: { ...profile, canUpload } }
 		);
 		return true;
 	}
@@ -129,14 +147,21 @@ class Strava {
 		return body.access_token;
 	}
 
-	async #fetch<T>(access_token: string, path: string): Promise<[number, T | null]> {
+	async #fetch<T>(
+		access_token: string,
+		path: string,
+		method = 'GET',
+		body?: FormData | string
+	): Promise<[number, T | null]> {
 		const base_url = 'https://www.strava.com/api/v3';
 		const url = new URL(base_url + path);
 		const res = await fetch(url, {
+			method,
+			body,
 			signal: AbortSignal.timeout(30_000),
 			headers: {
 				Accept: 'application/json',
-				'Content-Type': 'application/json',
+				...(typeof body === 'string' && { 'Content-Type': 'application/json' }),
 				Authorization: `Bearer ${access_token}`
 			}
 		});
@@ -153,6 +178,60 @@ class Strava {
 
 		const data = await res.json();
 		return [res.status, data];
+	}
+
+	async gear(userId: string) {
+		const token = await this.#getAccessToken(userId);
+		if (!token) throw new Error('Strava not connected');
+		const [, athlete] = await this.#fetch<{ shoes?: Gear[]; bikes?: Gear[] }>(token, '/athlete');
+		if (!athlete) throw new Error('Could not load Strava gear');
+		const active = (items: Gear[] = []) =>
+			items.filter((item) => !item.retired).map(({ id, name }) => ({ id, name }));
+		return { shoes: active(athlete.shoes), bikes: active(athlete.bikes) };
+	}
+
+	async upload(userId: string, file: FormData, gearId: string) {
+		const token = await this.#getAccessToken(userId);
+		if (!token) return { message: 'Reconnect Strava to upload.' };
+		const [status, submitted] = await this.#fetch<Upload>(token, '/uploads', 'POST', file);
+		if (status === 401 || status === 403)
+			return { message: 'Reconnect Strava with activity write access.' };
+		const uploadId = submitted?.id_str ?? (Number.isSafeInteger(submitted?.id) && submitted?.id);
+		if (!submitted || !uploadId)
+			return {
+				message: 'Strava did not confirm the upload. Check Strava before retrying.',
+				checkStrava: true
+			};
+		let upload: Upload | null = submitted;
+		for (let i = 0; upload && i <= 15; i++) {
+			if (upload.error)
+				return /duplicate/i.test(upload.error)
+					? { message: 'This activity already exists on Strava.', checkStrava: true }
+					: { message: 'Strava rejected the track.' };
+			const id =
+				upload.activity_id_str ?? (Number.isSafeInteger(upload.activity_id) && upload.activity_id);
+			if (id) {
+				// Strava accepts equipment only after processing the file.
+				if (gearId) {
+					const [, updated] = await this.#fetch<{ gear_id: string | null }>(
+						token,
+						`/activities/${id}`,
+						'PUT',
+						JSON.stringify({ gear_id: gearId })
+					).catch(() => [0, null] as const);
+					if (!updated || (updated.gear_id ?? 'none') !== gearId)
+						return { id: String(id), message: 'Uploaded. Set the gear on Strava.' };
+				}
+				return { id: String(id), message: 'Uploaded to Strava.' };
+			}
+			if (i === 15) break;
+			await delay(1000);
+			[, upload] = await this.#fetch<Upload>(token, `/uploads/${uploadId}`);
+		}
+		return {
+			message: 'Upload sent. Check Strava for processing and gear before retrying.',
+			checkStrava: true
+		};
 	}
 
 	async delete(user_id: string): Promise<boolean> {

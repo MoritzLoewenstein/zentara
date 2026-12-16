@@ -154,6 +154,7 @@ export async function getOauthConnections(user_id: string) {
 			basicInfo?: { firstName?: string; lastName?: string };
 			firstname?: string;
 			lastname?: string;
+			canUpload?: boolean;
 		} | null;
 		const parts =
 			provider === 'polarflow'
@@ -161,6 +162,7 @@ export async function getOauthConnections(user_id: string) {
 				: [profile?.firstname, profile?.lastname];
 		return {
 			provider,
+			canUpload: provider === 'strava' && profile?.canUpload === true,
 			accountName: parts
 				.filter((part) => typeof part === 'string')
 				.join(' ')

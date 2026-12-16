@@ -6,6 +6,7 @@ import queue from '../src/lib/server/queue';
 import { activityChanges, notifyActivityChange } from '../src/lib/server/activity_changes';
 import { getActivityStatus, recordSyncOutcome } from '../src/lib/server/activity_status';
 import { getOauthConnections } from '../src/lib/server/oauth_connection';
+import { uploadActivity } from '../src/lib/server/activity_upload';
 import strava from '../src/lib/server/strava';
 import { GET, POST } from '../src/routes/api/webhook/strava/+server';
 import {
@@ -18,6 +19,7 @@ import {
 	getActivities,
 	importActivityHistory,
 	importStravaActivity,
+	pairActivities,
 	pollPolarActivities
 } from '../src/lib/server/activity_sync';
 
@@ -144,6 +146,137 @@ it('logs only safe signature rejection details without changing webhook response
 		expect(warn).not.toHaveBeenCalled();
 	} finally {
 		warn.mockRestore();
+	}
+});
+
+it.each([
+	['1', 'Run'],
+	['2', 'Ride'],
+	['TRAIL_RUNNING', 'TrailRun'],
+	['MOUNTAIN_BIKING', 'MountainBikeRide'],
+	['16', ''],
+	[null, '']
+])(
+	'suggests a Strava upload sport for Polar %s without guessing from the title',
+	(sport, expected) => {
+		const [activity] = pairActivities([
+			{
+				id: 'polar',
+				externalId: 'abc',
+				recordType: 'polar.activity.v1',
+				value: { sport, name: 'Morning run' }
+			}
+		]);
+		expect(activity.suggestedSport).toBe(expected);
+	}
+);
+
+it('exports only the selected Polar track in UTC and assigns compatible gear after processing', async () => {
+	const userId = 'upload-user';
+	const localStart = '2026-11-22T23:59:58';
+	const startedAt = '2026-11-22T22:59:58.000Z';
+	await prisma.user.create({
+		data: { id: userId, email: 'upload@example.test', password: 'test-password' }
+	});
+	for (const provider of ['polarflow', 'strava'])
+		await prisma.oAuthConnection.create({
+			data: {
+				userId,
+				provider,
+				externalAccountId: '333',
+				externalAccountInfo: { canUpload: true },
+				accessToken: 'test',
+				refreshToken: 'refresh',
+				expiresAt: new Date(Date.now() + 60000)
+			}
+		});
+	const { id } = await prisma.userRecord.create({
+		data: {
+			userId,
+			recordType: 'polar.activity.v1',
+			externalId: 'selected',
+			value: { localStart, startedAt }
+		}
+	});
+	const requests = vi.fn(async (url: URL, init: RequestInit) => {
+		switch (url.pathname) {
+			case '/api/v3/athlete':
+				return Response.json({ shoes: [{ id: 's1', name: 'Shoes' }] });
+			case '/v4/data/training-sessions/list':
+				expect(url.searchParams.get('from')).toBe('2026-11-22T00:00:00');
+				expect(url.searchParams.getAll('features')).toEqual(['routes', 'samples']);
+				return Response.json({
+					trainingSessions: [
+						{ identifier: { id: 'other' } },
+						{
+							identifier: { id: 'selected' },
+							exercises: [
+								{
+									startTime: localStart,
+									routes: {
+										route: {
+											startTime: '2026-11-22T23:59:59',
+											wayPoints: [
+												{ latitude: 52, longitude: 13, elapsedMillis: '0' },
+												{ latitude: 52.1, longitude: 13, elapsedMillis: '1000' }
+											]
+										}
+									},
+									samples: {
+										samples: [
+											{ type: 'HEART_RATE', intervalMillis: '1000', values: [100, 110, 120] }
+										]
+									}
+								}
+							]
+						}
+					]
+				});
+			case '/api/v3/uploads': {
+				const form = init.body as FormData;
+				expect(form.get('sport_type')).toBe('Run');
+				const xml = await (form.get('file') as File).text();
+				expect(xml).toContain('2026-11-22T23:00:00.000Z');
+				expect(xml).toContain('<gpxtpx:hr>120</gpxtpx:hr>');
+				return Response.json({ id_str: '123' });
+			}
+			case '/api/v3/uploads/123':
+				return Response.json({ activity_id: 44 });
+			case '/api/v3/activities/44':
+				expect(init.method).toBe('PUT');
+				expect(init.body).toBe('{"gear_id":"s1"}');
+				return Response.json({ gear_id: 's1' });
+			default:
+				throw new Error('Unexpected request');
+		}
+	});
+	vi.stubGlobal('fetch', requests);
+	try {
+		expect((await uploadActivity('other', id, 'Run', 's1')).message).toContain('unpaired');
+		expect(requests).not.toHaveBeenCalled();
+		expect((await uploadActivity(userId, id, 'Ride', 's1')).message).toContain('available gear');
+		const first = uploadActivity(userId, id, 'Run', 's1');
+		expect((await uploadActivity(userId, id, 'Run', 's1')).message).toContain(
+			'already in progress'
+		);
+		expect(await first).toEqual({
+			id: '44',
+			message: 'Uploaded to Strava.'
+		});
+		expect(requests.mock.calls.filter(([url]) => url.pathname === '/api/v3/uploads')).toHaveLength(
+			1
+		);
+		expect(await prisma.queueJob.findFirst({ where: { type: STRAVA_ACTIVITY_JOB } })).toMatchObject(
+			{ payload: { userId, activityId: '44' } }
+		);
+		await prisma.userRecord.create({
+			data: { userId, recordType: 'strava.activity.v1', externalId: '44', value: { startedAt } }
+		});
+		expect((await uploadActivity(userId, id, 'Run', 's1')).message).toContain('unpaired');
+	} finally {
+		vi.unstubAllGlobals();
+		await prisma.queueJob.deleteMany({ where: { type: STRAVA_ACTIVITY_JOB } });
+		await prisma.user.delete({ where: { id: userId } });
 	}
 });
 

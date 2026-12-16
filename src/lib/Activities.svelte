@@ -21,6 +21,7 @@
 	import { untrack } from 'svelte';
 	import { activities as readActivities, activityUpdates } from './functions/activities.remote';
 	import ExternalLink from './icons/ExternalLink.svelte';
+	import StravaUpload from './StravaUpload.svelte';
 	import { routeSvgPoints } from './client/route_polyline';
 	import { page_idx } from './client/page.svelte.js';
 
@@ -220,6 +221,15 @@
 								Polar Flow{direct ? '' : ' diary'}
 								<ExternalLink />
 							</a>{/if}
+						{#if selected.polarRecordId && selected.polarId}
+							{#key selected.polarRecordId}
+								<StravaUpload
+									recordId={selected.polarRecordId}
+									paired={!!selected.stravaId}
+									suggestedSport={selected.suggestedSport}
+								/>
+							{/key}
+						{/if}
 					</nav>
 				</div>
 			</article>
@@ -316,7 +326,7 @@
 			1rem 'Courier New',
 			monospace;
 		max-width: 56rem;
-		margin: 2rem auto;
+		margin: 2rem auto 6rem;
 		overflow-wrap: anywhere;
 	}
 	article > div {
@@ -348,9 +358,16 @@
 	}
 	nav {
 		display: flex;
-		gap: 1rem;
+		align-items: center;
+		gap: clamp(0.5rem, 2vw, 1rem);
 		flex-wrap: wrap;
 		margin-top: 1rem;
+	}
+	@media (max-width: 26rem) {
+		nav a {
+			font-size: 0.8125rem;
+			gap: 0.125rem;
+		}
 	}
 	.summary {
 		align-self: center;
