@@ -1,5 +1,5 @@
 # step 1: build sveltekit app
-FROM node:26.14.0-bookworm AS builder
+FROM node:26.15.1-bookworm AS builder
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN PNPM_VERSION="$(node -p 'require("./package.json").devEngines.packageManager.version')" \
@@ -19,7 +19,7 @@ RUN pnpm build
 RUN pnpm prune --prod
 
 # step 2: copy sveltekit build output to a new image
-FROM node:26.14.0-bookworm-slim
+FROM node:26.15.1-bookworm-slim
 WORKDIR /app
 COPY --from=builder /app/build build/
 COPY --from=builder /app/static static/
