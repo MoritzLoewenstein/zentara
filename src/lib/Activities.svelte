@@ -22,7 +22,8 @@
 	import { activities as readActivities, activityUpdates } from './functions/activities.remote';
 	import ExternalLink from './icons/ExternalLink.svelte';
 	import StravaUpload from './StravaUpload.svelte';
-	import { routeSvgPoints } from './client/route_polyline';
+	import { projectRoute } from './client/route_polyline';
+	import Route from './Route.svelte';
 	import { page_idx } from './client/page.svelte.js';
 
 	type Batch = Awaited<ReturnType<typeof readActivities>>;
@@ -155,10 +156,10 @@
 	{:else}Date unavailable{/if}
 {/snippet}
 
-{#snippet route(points: string)}
-	<svg viewBox="0 0 100 100" role="img" aria-label="Strava route">
-		<polyline {points} />
-	</svg>
+{#snippet credit()}
+	<a class="credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
+		© OpenStreetMap contributors
+	</a>
 {/snippet}
 
 <section aria-label="Activities">
@@ -183,11 +184,11 @@
 	{#if id}
 		<a class="back" href={resolve('/')}>← All activities</a>
 		{#if selected}
-			{@const points = selected.routePolyline && routeSvgPoints(selected.routePolyline)}
+			{@const route = selected.routePolyline && projectRoute(selected.routePolyline)}
 			{@const direct = selected.polarId && /^\d+$/.test(selected.polarId)}
 			{@const day = selected.localStart?.slice(0, 10).split('-').reverse().join('.')}
 			<article>
-				{#if points}{@render route(points)}{/if}
+				{#if route}<Route {route} detail />{/if}
 				<div>
 					<h2>{selected.name || sportLabel(selected.sport) || 'Training session'}</h2>
 					{@render activityTime(selected.startedAt, selected.localStart, true)}
@@ -231,16 +232,18 @@
 							{/key}
 						{/if}
 					</nav>
+					{#if route}{@render credit()}{/if}
 				</div>
 			</article>
 		{:else if !pending && !failed}<p>Activity unavailable.</p>{/if}
 	{:else if activities.length}
+		{#if activities.some((a) => a.routePolyline)}{@render credit()}{/if}
 		<ul>
 			{#each activities as { id, startedAt, localStart, routePolyline, sport, distanceMeters, durationSeconds, name } (id)}
-				{@const points = routePolyline && routeSvgPoints(routePolyline)}
+				{@const route = routePolyline && projectRoute(routePolyline)}
 				<li>
 					<a class="card" href={`${resolve('/')}?activity=${encodeURIComponent(id)}`}>
-						{#if points}{@render route(points)}{:else}
+						{#if route}<Route {route} />{:else}
 							<div class="summary">
 								{name || sportLabel(sport) || 'Training session'}
 								{#if durationSeconds !== null}<strong>{duration(durationSeconds)}</strong>{/if}
@@ -333,10 +336,14 @@
 		flex: 1 1 19rem;
 		min-width: 0;
 	}
-	article svg {
-		width: min(100%, 25rem);
-		aspect-ratio: 1;
-		stroke-width: 1.2;
+	.credit {
+		display: block;
+		width: fit-content;
+		font:
+			0.75rem 'Courier New',
+			monospace;
+		color: var(--blue);
+		margin-block: 0.5rem;
 	}
 	h2 {
 		font-size: 2rem;
@@ -397,16 +404,6 @@
 			Courier,
 			monospace;
 		text-align: center;
-	}
-
-	svg {
-		width: 100%;
-		height: 100%;
-		fill: none;
-		stroke: currentColor;
-		stroke-width: 2;
-		stroke-linecap: round;
-		stroke-linejoin: round;
 	}
 
 	.details {

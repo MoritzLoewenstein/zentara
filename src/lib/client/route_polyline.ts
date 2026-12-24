@@ -1,5 +1,5 @@
-/** Decode a Strava polyline and fit it inside a 100 × 100 SVG without stretching the route. */
-export function routeSvgPoints(encoded: string): string | null {
+/** Fit the route and the street tiles into the same 100 × 100 Web Mercator viewport. */
+export function projectRoute(encoded: string) {
 	let offset = 0;
 	function readDelta() {
 		let value = 0;
@@ -12,37 +12,53 @@ export function routeSvgPoints(encoded: string): string | null {
 		return null;
 	}
 
-	const coordinates: [longitude: number, latitude: number][] = [];
+	const coordinates: [number, number][] = [];
 	let lat = 0;
 	let lng = 0;
 	let west = Infinity;
 	let east = -Infinity;
-	let south = Infinity;
-	let north = -Infinity;
+	let north = Infinity;
+	let south = -Infinity;
 	while (offset < encoded.length) {
 		const latDelta = readDelta();
 		const lngDelta = readDelta();
 		if (latDelta === null || lngDelta === null) return null;
 		lat += latDelta;
 		lng += lngDelta;
-		coordinates.push([lng, lat]);
-		west = Math.min(west, lng);
-		east = Math.max(east, lng);
-		south = Math.min(south, lat);
-		north = Math.max(north, lat);
+		if (Math.abs(lat) > 9_000_000 || Math.abs(lng) > 18_000_000) return null;
+		const x = lng / 36_000_000 + 0.5;
+		const y = 0.5 - Math.asinh(Math.tan((lat * Math.PI) / 18_000_000)) / (2 * Math.PI);
+		coordinates.push([x, y]);
+		west = Math.min(west, x);
+		east = Math.max(east, x);
+		north = Math.min(north, y);
+		south = Math.max(south, y);
 	}
 	if (coordinates.length < 2 || (west === east && south === north)) return null;
 
-	// An east-west degree covers less distance than a north-south degree away from the equator.
-	const longitudeScale = Math.cos((((north + south) / 2 / 100_000) * Math.PI) / 180);
-	const width = (east - west) * longitudeScale;
-	const height = north - south;
-	const scale = 84 / Math.max(width, height);
-	return coordinates
-		.map(([lng, lat]) => {
-			const x = 50 + (lng - (west + east) / 2) * longitudeScale * scale;
-			const y = 50 - (lat - (south + north) / 2) * scale;
-			return `${x.toFixed(2)},${y.toFixed(2)}`;
-		})
+	const scale = 84 / Math.max(east - west, south - north);
+	const left = (west + east) / 2 - 50 / scale;
+	const top = (north + south) / 2 - 50 / scale;
+	const points = coordinates
+		.map(([x, y]) => `${((x - left) * scale).toFixed(2)},${((y - top) * scale).toFixed(2)}`)
 		.join(' ');
+
+	// A tile spans at least the viewport, so each preview needs at most four requests.
+	const z = Math.max(0, Math.min(14, Math.floor(Math.log2(scale / 100))));
+	const count = 2 ** z;
+	const size = scale / count;
+	const tiles = [];
+	const right = Math.min(count, left * count + 100 / size);
+	const bottom = Math.min(count, top * count + 100 / size);
+	for (let x = Math.max(0, Math.floor(left * count)); x < right; x++) {
+		for (let y = Math.max(0, Math.floor(top * count)); y < bottom; y++) {
+			tiles.push({
+				url: `https://tiles.ynv.rs/latest/${z}/${x}/${y}.mvt`,
+				x: (x / count - left) * scale,
+				y: (y / count - top) * scale,
+				size
+			});
+		}
+	}
+	return { points, tiles };
 }
