@@ -224,6 +224,7 @@ it('exports only the selected Polar track in UTC and assigns compatible gear aft
 									},
 									samples: {
 										samples: [
+											{ type: 'SPEED', intervalMillis: '1000' },
 											{ type: 'HEART_RATE', intervalMillis: '1000', values: [100, 110, 120] }
 										]
 									}
@@ -237,7 +238,10 @@ it('exports only the selected Polar track in UTC and assigns compatible gear aft
 				expect(form.get('sport_type')).toBe('Run');
 				const xml = await (form.get('file') as File).text();
 				expect(xml).toContain('2026-11-22T23:00:00.000Z');
-				expect(xml).toContain('<gpxtpx:hr>120</gpxtpx:hr>');
+				expect(xml.match(/<gpxtpx:hr>\d+<\/gpxtpx:hr>/g)).toEqual([
+					'<gpxtpx:hr>110</gpxtpx:hr>',
+					'<gpxtpx:hr>120</gpxtpx:hr>'
+				]);
 				return Response.json({ id_str: '123' });
 			}
 			case '/api/v3/uploads/123':

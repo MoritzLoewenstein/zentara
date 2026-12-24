@@ -37,11 +37,14 @@ const exerciseTrack = z.object({
 	samples: z
 		.object({
 			samples: z.array(
-				z.object({
-					type: z.string(),
-					intervalMillis: z.coerce.number().positive(),
-					values: z.array(z.number().nullable())
-				})
+				z
+					.object({
+						type: z.string(),
+						intervalMillis: z.coerce.number().positive(),
+						values: z.array(z.number().nullable())
+					})
+					.nullable()
+					.catch(null)
 			)
 		})
 		.nullish()
@@ -241,7 +244,7 @@ class PolarFlow {
 		const exercise = exerciseTrack.safeParse(exercises[0]).data;
 		if (!exercise) return null;
 		const route = exercise.routes.route;
-		const heart = exercise.samples?.samples.find((sample) => sample.type === 'HEART_RATE');
+		const heart = exercise.samples?.samples.find((sample) => sample?.type === 'HEART_RATE');
 		// Polar reports local wall times and measures elapsedMillis from GPS lock.
 		const routeStart = Date.parse(route.startTime + 'Z');
 		const utc = Date.parse(startedAt) + routeStart - Date.parse(localStart + 'Z');
