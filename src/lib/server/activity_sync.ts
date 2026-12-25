@@ -12,6 +12,7 @@ import type { Prisma } from '../../../generated/prisma/client';
 import type { JsonValue } from '@prisma/client/runtime/client';
 
 export const ACTIVITY_SYNC_JOB = 'activity-history';
+export const POLAR_ROUTES_JOB = 'polar-routes';
 export const STRAVA_ACTIVITY_JOB = 'strava-activity';
 const POLAR_DELETED_AT = 'polarflow.activities.deletedAt';
 export const stravaActivityAspect = z.enum(['create', 'update', 'delete']);
@@ -122,6 +123,7 @@ export async function deleteActivityHistory(
 		const connection = await connectionKey(tx, userId, provider);
 		if (connection) {
 			await queue.cancel(ACTIVITY_SYNC_JOB, connection, tx);
+			if (provider === 'polarflow') await queue.cancel(POLAR_ROUTES_JOB, connection, tx);
 			await tx.queueJob.deleteMany({
 				where: {
 					type: provider === 'strava' ? STRAVA_ACTIVITY_JOB : ACTIVITY_SYNC_JOB,
@@ -323,7 +325,10 @@ export function pairActivities(records: ActivityRecord[]) {
 	}
 	return activities.flatMap((activity) => {
 		const candidates = matches.get(activity);
-		if (candidates?.length !== 1 || matches.get(candidates[0])?.length !== 1) return [activity];
+		if (candidates?.length !== 1 || matches.get(candidates[0])?.length !== 1) {
+			// Use recognized Polar sport names for display, not for matching.
+			return [{ ...activity, sport: activity.suggestedSport || activity.sport }];
+		}
 		if (activity.polarRecordId) return [];
 		const [polar] = candidates;
 		return [
@@ -333,8 +338,9 @@ export function pairActivities(records: ActivityRecord[]) {
 				polarRecordId: polar.id,
 				// Keep the displayed day and Polar diary link together across midnight.
 				localStart: polar.localStart ?? activity.localStart,
+				routePolyline: activity.routePolyline || polar.routePolyline,
 				name: activity.name ?? polar.name,
-				sport: activity.sport ?? polar.sport,
+				sport: activity.sport ?? (polar.suggestedSport || polar.sport),
 				distanceMeters: activity.distanceMeters ?? polar.distanceMeters,
 				durationSeconds: activity.durationSeconds ?? polar.durationSeconds
 			}
@@ -422,6 +428,39 @@ export async function importStravaActivity(payload: JsonValue, jobId: string): P
 	if (written) notifyActivityChange(userId, { stravaId: activityId });
 }
 
+const polarRoutesPayload = payloadSchema.pick({ userId: true, connection: true });
+
+export async function importPolarRoutes(payload: JsonValue, jobId: string) {
+	const { userId, connection } = polarRoutesPayload.parse(payload);
+	// Missing means unchecked; JSON null means Polar returned no usable GPS track.
+	// Limit work per poll, grouping sessions by Polar's local calendar day.
+	const rows = await prisma.$queryRaw<{ id: string; externalId: string; day: string }[]>`
+		WITH pending AS (
+			SELECT id, external_id AS externalId, substr(json_extract(value, '$.localStart'), 1, 10) AS day
+			FROM UserRecord WHERE user_id = ${userId} AND record_type = ${polarflow.recordType}
+			AND external_id IS NOT NULL AND json_type(value, '$.routePolyline') IS NULL
+			AND json_type(value, '$.localStart') = 'text'
+		)
+		SELECT * FROM pending WHERE day IN (SELECT DISTINCT day FROM pending ORDER BY day DESC LIMIT 5)
+		ORDER BY day DESC`;
+	for (const [day, sessions] of Map.groupBy(rows, (row) => row.day)) {
+		if ((await connectionKey(prisma, userId, 'polarflow')) !== connection) return;
+		const previews = await polarflow.routePreviews(userId, day);
+		const written = await withActivityJob(jobId, userId, 'polarflow', connection, async (tx) => {
+			let count = 0;
+			for (const { id, externalId } of sessions) {
+				const line = previews.get(externalId) ?? null;
+				await tx.$executeRaw`UPDATE UserRecord SET value = json_set(value, '$.routePolyline', ${line}),
+					updated_at = ${new Date()} WHERE id = ${id} AND user_id = ${userId}`;
+				if (line) count++;
+			}
+			return count;
+		});
+		if (written === null) return;
+		if (written) notifyActivityChange(userId, 'activities');
+	}
+}
+
 export async function importActivityHistory(payload: JsonValue, jobId: string): Promise<void> {
 	const { userId, provider, connection, until, recent } = payloadSchema.parse(payload);
 	if ((await connectionKey(prisma, userId, provider)) !== connection) return;
@@ -455,26 +494,36 @@ export async function importActivityHistory(payload: JsonValue, jobId: string): 
 		});
 		const written = await withActivityJob(jobId, userId, provider, connection, async (tx) => {
 			let pending = records;
-			if (recent) {
-				const deleted = await tx.userOption.findUnique({
-					where: { userId_key: { userId, key: POLAR_DELETED_AT } }
-				});
+			if (provider === 'polarflow' && records.length) {
 				const existing = await tx.userRecord.findMany({
 					where: {
 						userId,
 						recordType: integration.recordType,
 						externalId: { in: records.map((r) => r.id) }
 					},
-					select: { externalId: true }
+					select: { externalId: true, value: !recent }
 				});
-				const known = new Set(existing.map((r) => r.externalId));
-				// Only an explicit history import may restore deleted sessions.
-				pending = records.filter(
-					({ id, value }) =>
-						!known.has(id) &&
-						(typeof deleted?.value !== 'string' ||
-							(value.startedAt && value.startedAt > deleted.value))
-				);
+				const known = new Map(existing.map((r) => [r.externalId, r.value]));
+				if (recent) {
+					const deleted = await tx.userOption.findUnique({
+						where: { userId_key: { userId, key: POLAR_DELETED_AT } }
+					});
+					// Only an explicit history import may restore deleted sessions.
+					pending = records.filter(
+						({ id, value }) =>
+							!known.has(id) &&
+							(typeof deleted?.value !== 'string' ||
+								(value.startedAt && value.startedAt > deleted.value))
+					);
+				} else {
+					// A history refresh replaces the summary, not a previously fetched route.
+					pending = records.map(({ id, value }) => {
+						const cached = storedActivity.safeParse(known.get(id)).data;
+						if (cached?.routePolyline && cached.localStart === value.localStart)
+							return { id, value: { ...value, routePolyline: cached.routePolyline } };
+						return { id, value };
+					});
+				}
 			}
 			for (const { id, value } of pending) {
 				await userRecord.upsertExternal(userId, integration.recordType, id, value, tx);
@@ -483,5 +532,8 @@ export async function importActivityHistory(payload: JsonValue, jobId: string): 
 		});
 		if (written === null) return;
 		if (written) notifyActivityChange(userId, 'activities');
+	}
+	if (provider === 'polarflow') {
+		await queue.add(POLAR_ROUTES_JOB, { userId, connection }, { key: connection, attemptsMax: 1 });
 	}
 }

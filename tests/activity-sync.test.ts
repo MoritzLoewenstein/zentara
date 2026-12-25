@@ -11,6 +11,7 @@ import strava from '../src/lib/server/strava';
 import { GET, POST } from '../src/routes/api/webhook/strava/+server';
 import {
 	ACTIVITY_SYNC_JOB,
+	POLAR_ROUTES_JOB,
 	STRAVA_ACTIVITY_JOB,
 	activityBatch,
 	deleteActivityHistory,
@@ -18,6 +19,7 @@ import {
 	enqueueStravaActivity,
 	getActivities,
 	importActivityHistory,
+	importPolarRoutes,
 	importStravaActivity,
 	pairActivities,
 	pollPolarActivities
@@ -59,6 +61,7 @@ const retryJob = vi.fn(async (payload: unknown) => {
 });
 const handlers = {
 	[ACTIVITY_SYNC_JOB]: importActivityHistory,
+	[POLAR_ROUTES_JOB]: importPolarRoutes,
 	[STRAVA_ACTIVITY_JOB]: importStravaActivity,
 	'retry-test': retryJob
 };
@@ -568,9 +571,15 @@ it('polls each connected Polar account once for seven local days across the cloc
 	const drained = () =>
 		vi.waitFor(async () => expect(await prisma.queueJob.count()).toBe(0), { timeout: 3000 });
 	await drained();
-	expect(fetchSessions).toHaveBeenCalledTimes(2);
+	expect(fetchSessions).toHaveBeenCalledTimes(4);
 	for (const [url] of fetchSessions.mock.calls) {
 		expect(url.pathname).toBe('/v4/data/training-sessions/list');
+		if (url.searchParams.has('features')) {
+			expect(url.searchParams.getAll('features')).toEqual(['routes']);
+			expect(url.searchParams.get('from')).toBe('2026-03-25T00:00:00');
+			expect(url.searchParams.get('to')).toBe('2026-03-26T00:00:00');
+			continue;
+		}
 		expect(url.searchParams.get('from')).toBe('2026-03-24T00:10:00');
 		expect(url.searchParams.get('to')).toBe('2026-03-31T00:10:00');
 	}
@@ -590,6 +599,9 @@ it('polls each connected Polar account once for seven local days across the cloc
 	await drained();
 	expect(await getActivities('numeric')).toEqual([]);
 	expect(await getActivities('email')).toHaveLength(1);
+	expect(fetchSessions.mock.calls.filter(([url]) => url.searchParams.has('features'))).toHaveLength(
+		2
+	);
 });
 
 it('imports an older Polar session across empty windows without skipping or repeating dates', async () => {
@@ -610,7 +622,22 @@ it('imports an older Polar session across empty windows without skipping or repe
 	const historical = '2015-02-03T00:30:00Z';
 	vi.stubGlobal('fetch', async (url: URL) => {
 		expect(url.pathname).toBe('/v4/data/training-sessions/list');
-		expect(url.searchParams.has('features')).toBe(false);
+		if (url.searchParams.has('features')) {
+			expect(url.searchParams.get('from')).toBe('2015-02-03T00:00:00');
+			expect(url.searchParams.get('to')).toBe('2015-02-04T00:00:00');
+			const wayPoints = [
+				{ latitude: 0, longitude: 0 },
+				{ latitude: 0.0005, longitude: 0.0005 },
+				{ latitude: 0.001, longitude: 0.001 },
+				{ latitude: 0, longitude: 0.003 }
+			];
+			return Response.json({
+				trainingSessions: [
+					{ identifier: { id: 'other' } },
+					{ identifier: { id: 'old-session' }, exercises: [{ routes: { route: { wayPoints } } }] }
+				]
+			});
+		}
 		const localTime = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/;
 		expect(url.searchParams.get('from')).toMatch(localTime);
 		expect(url.searchParams.get('to')).toMatch(localTime);
@@ -655,6 +682,9 @@ it('imports an older Polar session across empty windows without skipping or repe
 		{ timeout: 3_000 }
 	);
 	expect(windows.at(-1)?.from).toBe(Date.UTC(2013, 0, 1));
+	const [preview] = await getActivities('user-2');
+	expect(preview).toMatchObject({ stravaId: null, routePolyline: '??gEgEfEoK' });
+	expect(await getActivities('user-2', undefined, preview.id)).toEqual([preview]);
 	for (const [i, { from, to }] of windows.entries()) {
 		expect(to - from).toBeGreaterThan(0);
 		expect(to - from).toBeLessThanOrEqual(90 * 86_400_000);
@@ -703,6 +733,7 @@ it('combines only unique cross-provider matches and keeps activities without rou
 		value: {
 			...run,
 			sport: 'RUNNING',
+			routePolyline: 'polar-route',
 			startedAt: '2026-03-01T07:00:28.000Z',
 			localStart: '2026-02-28T23:00:28',
 			durationSeconds: 1500
@@ -736,6 +767,13 @@ it('combines only unique cross-provider matches and keeps activities without rou
 			routePolyline: 'route',
 			durationSeconds: 1500
 		})
+	);
+	await prisma.userRecord.updateMany({
+		where: { userId, externalId: '123' },
+		data: { value: run }
+	});
+	expect(await getActivities(userId)).toContainEqual(
+		expect.objectContaining({ stravaId: '123', routePolyline: 'polar-route' })
 	);
 	await prisma.userRecord.create({ data: { ...polar, externalId: 'ambiguous' } });
 	expect(await getActivities(userId)).toHaveLength(5);

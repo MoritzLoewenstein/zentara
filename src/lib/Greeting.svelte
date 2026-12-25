@@ -40,12 +40,19 @@
 	const formattedDate = $derived.by(() => dateFormatter.format(date));
 
 	const editing = $derived(dashboard_content.editing);
+	const detail = $derived(
+		page.data.user && page_idx.value === 1 && page.url.searchParams.get('activity')
+	);
 </script>
 
-<hr />
+<hr class={{ detail }} />
 <div>
-	<p>{formattedDate}</p>
-	{#if page.data.user}
+	{#if detail}
+		<a class="back" href={resolve('/')}>← All activities</a>
+	{:else}
+		<p>{formattedDate}</p>
+	{/if}
+	{#if page.data.user && !detail}
 		<button
 			onclick={dashboard_content.begin}
 			disabled={editing || page_idx.value !== 0}
@@ -56,26 +63,41 @@
 		>
 			<EditIcon />
 		</button>
-		{#if !editing}
-			<button
-				onclick={() => dashboard_view.set(DASHBOARD_VIEW.SETTINGS)}
-				title="settings"
-				class="settings"
-				class:active={dashboard_view.value === DASHBOARD_VIEW.SETTINGS}
-			>
-				<SettingsIcon />
-			</button>
-			<a href={resolve('logout')} title="logout" class="logout"><LogoutIcon /></a>
-		{/if}
+	{/if}
+	{#if page.data.user && !editing}
+		<button
+			onclick={() => dashboard_view.set(DASHBOARD_VIEW.SETTINGS)}
+			title="settings"
+			class="settings"
+			class:active={dashboard_view.value === DASHBOARD_VIEW.SETTINGS}
+		>
+			<SettingsIcon />
+		</button>
+		<a href={resolve('logout')} title="logout" class="logout"><LogoutIcon /></a>
 	{/if}
 </div>
-<svelte:element this={page.data.user ? 'h1' : 'h2'} class="greeting">
-	{greeting}
-</svelte:element>
+{#if !detail}
+	<svelte:element this={page.data.user ? 'h1' : 'h2'} class="greeting">
+		{greeting}
+	</svelte:element>
+{/if}
 
 <style>
 	hr {
 		margin: 1rem var(--side-padding);
+	}
+	hr.detail {
+		margin-block: -0.5rem 1.25rem;
+	}
+	div a.back {
+		display: flex;
+		align-items: center;
+		width: auto;
+		padding: 0;
+		border: none;
+		font:
+			bold 0.875rem 'Courier New',
+			monospace;
 	}
 
 	div {

@@ -56,7 +56,7 @@
 	class:detail
 	viewBox="0 0 100 100"
 	role="img"
-	aria-label="Strava route"
+	aria-label="Activity route"
 	fill="none"
 	stroke="currentColor"
 	stroke-linecap="round"
@@ -88,7 +88,8 @@
 		height: 100%;
 	}
 	svg.detail {
-		width: min(100%, 25rem);
+		display: block;
+		height: auto;
 		aspect-ratio: 1;
 	}
 </style>

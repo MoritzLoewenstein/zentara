@@ -1,6 +1,8 @@
 import { ORIGIN, POLARFLOW_CLIENT_ID, POLARFLOW_CLIENT_SECRET } from '$app/env/private';
 import { token } from './util/token';
 import { z } from 'zod';
+import polyline from '@googlemaps/polyline-codec';
+import simplify from 'simplify-js';
 import { prisma } from './db';
 import {
 	setOauthState,
@@ -17,6 +19,13 @@ import type { RouteId } from '$app/types';
 
 const HISTORY_FALLBACK = Temporal.PlainDateTime.from('2013-01-01T00:00:00');
 const WINDOW_DAYS = 90;
+const position = z.object({
+	latitude: z.number().min(-90).max(90),
+	longitude: z.number().min(-180).max(180)
+});
+const previewTrack = z.object({
+	routes: z.object({ route: z.object({ wayPoints: z.array(position).min(2) }) })
+});
 const exerciseTrack = z.object({
 	startTime: z.string(),
 	routes: z.object({
@@ -24,9 +33,7 @@ const exerciseTrack = z.object({
 			startTime: z.string(),
 			wayPoints: z
 				.array(
-					z.object({
-						latitude: z.number().min(-90).max(90),
-						longitude: z.number().min(-180).max(180),
+					position.extend({
 						altitude: z.number().nullish(),
 						elapsedMillis: z.coerce.number().nonnegative()
 					})
@@ -223,7 +230,7 @@ class PolarFlow {
 		return profile?.basicInfo?.email ? profile : null;
 	}
 
-	async track(userId: string, id: string, localStart: string, startedAt: string) {
+	async #sessionsWithRoutes(userId: string, localStart: string, samples: boolean) {
 		const token = await this.#getAccessToken(userId);
 		if (!token) throw new Error('Polar Flow not connected');
 		const day = Temporal.PlainDate.from(localStart);
@@ -232,14 +239,37 @@ class PolarFlow {
 			to: `${day.add({ days: 1 })}T00:00:00`
 		});
 		params.append('features', 'routes');
-		params.append('features', 'samples');
+		if (samples) params.append('features', 'samples');
 		const [ok, data] = await this.#fetch<{
 			trainingSessions?: { identifier: { id: string }; exercises?: unknown[] }[];
 		}>(token, '/training-sessions/list?' + params);
 		if (!ok) throw new Error('Polar Flow track request failed');
-		const exercises = data?.trainingSessions?.find(
-			(session) => session.identifier.id === id
-		)?.exercises;
+		return data?.trainingSessions ?? [];
+	}
+
+	async routePreviews(userId: string, day: string) {
+		const sessions = await this.#sessionsWithRoutes(userId, day, false);
+		const previews = new Map<string, string>();
+		for (const { identifier, exercises } of sessions) {
+			// Avoid drawing artificial links between separate multisport legs.
+			if (exercises?.length !== 1) continue;
+			const points = previewTrack.safeParse(exercises[0]).data?.routes.route.wayPoints;
+			if (!points) continue;
+			// Approximate local distances in metres before simplifying the track.
+			const longitudeScale = 111_320 * Math.cos((points[0].latitude * Math.PI) / 180);
+			const projected = points.map(({ latitude, longitude }) => ({
+				x: longitude * longitudeScale,
+				y: latitude * 111_320
+			}));
+			const line = simplify(projected, 5).map(({ x, y }) => [y / 111_320, x / longitudeScale]);
+			previews.set(identifier.id, polyline.encode(line));
+		}
+		return previews;
+	}
+
+	async track(userId: string, id: string, localStart: string, startedAt: string) {
+		const sessions = await this.#sessionsWithRoutes(userId, localStart, true);
+		const exercises = sessions.find((session) => session.identifier.id === id)?.exercises;
 		if (exercises?.length !== 1) return null;
 		const exercise = exerciseTrack.safeParse(exercises[0]).data;
 		if (!exercise) return null;

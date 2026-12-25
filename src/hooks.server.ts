@@ -6,9 +6,11 @@ import queue from '#lib/server/queue.ts';
 import { notifySyncChange, recordSyncOutcome } from '#lib/server/activity_status.ts';
 import {
 	ACTIVITY_SYNC_JOB,
+	POLAR_ROUTES_JOB,
 	STRAVA_ACTIVITY_JOB,
 	POLAR_POLL_MS,
 	importActivityHistory,
+	importPolarRoutes,
 	importStravaActivity,
 	pollPolarActivities
 } from '#lib/server/activity_sync.ts';
@@ -27,6 +29,7 @@ export const init: ServerInit = async () => {
 	queue.start(
 		{
 			[ACTIVITY_SYNC_JOB]: importActivityHistory,
+			[POLAR_ROUTES_JOB]: importPolarRoutes,
 			[STRAVA_ACTIVITY_JOB]: importStravaActivity
 		},
 		recordSyncOutcome,

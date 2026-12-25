@@ -2,7 +2,8 @@
 	function formats(timeZone: string) {
 		return {
 			short: new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: '2-digit', timeZone }),
-			long: new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone }),
+			date: new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone }),
+			clock: new Intl.DateTimeFormat('en-GB', { timeStyle: 'short', timeZone }),
 			time: new Intl.DateTimeFormat('en-GB', { timeStyle: 'medium', timeZone })
 		};
 	}
@@ -37,6 +38,7 @@
 	let sentinel = $state<HTMLDivElement>();
 	const id = $derived(page.url.searchParams.get('activity'));
 	let selected = $state.raw<Batch['items'][number]>();
+	const avg = $derived(selected && average(selected));
 	const updates = activityUpdates();
 	let stale = $state(false);
 	let reload = false;
@@ -129,15 +131,43 @@
 		return () => observer.disconnect();
 	});
 
-	function duration(seconds: number) {
+	function duration(seconds: number, compact = false) {
 		const total = Math.round(seconds);
-		return [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60]
+		const hours = Math.floor(total / 3600);
+		const minutesSeconds = [Math.floor(total / 60) % 60, total % 60]
 			.map((n) => String(n).padStart(2, '0'))
 			.join(':');
+		if (compact && !hours) return minutesSeconds;
+		return `${compact ? hours : String(hours).padStart(2, '0')}:${minutesSeconds}`;
 	}
 
 	function sportLabel(sport: string | null) {
 		return sport?.replace(/(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|_/g, ' ');
+	}
+
+	function average({ sport, distanceMeters, durationSeconds }: Batch['items'][number]) {
+		if (
+			distanceMeters === null ||
+			distanceMeters <= 0 ||
+			durationSeconds === null ||
+			durationSeconds <= 0
+		)
+			return;
+		if (sport?.endsWith('Run') || sport === 'Walk') {
+			const pace = Math.round((durationSeconds * 1000) / distanceMeters);
+			return {
+				label: 'Avg pace',
+				value: `${Math.floor(pace / 60)}:${String(pace % 60).padStart(2, '0')}`,
+				unit: '/km'
+			};
+		}
+		if (sport?.endsWith('Ride') || sport === 'Hike') {
+			return {
+				label: 'Avg speed',
+				value: ((distanceMeters * 3.6) / durationSeconds).toFixed(1),
+				unit: ' km/h'
+			};
+		}
 	}
 </script>
 
@@ -149,9 +179,10 @@
 	{@const start = localStart ? new Date(`${localStart}Z`) : startedAt && new Date(startedAt)}
 	{#if start}
 		{@const format = localStart ? recorded : berlin}
-		{@const time = format.time.format(start) + (localStart ? '' : ' (Berlin)')}
+		{@const time =
+			(detail ? format.clock : format.time).format(start) + (localStart ? '' : ' (Berlin)')}
 		<time datetime={localStart ?? startedAt} title={detail ? undefined : time}>
-			{detail ? `${format.long.format(start)} · ${time}` : format.short.format(start)}
+			{detail ? `${format.date.format(start)} · ${time}` : format.short.format(start)}
 		</time>
 	{:else}Date unavailable{/if}
 {/snippet}
@@ -182,58 +213,76 @@
 		</button>
 	{/if}
 	{#if id}
-		<a class="back" href={resolve('/')}>← All activities</a>
 		{#if selected}
 			{@const route = selected.routePolyline && projectRoute(selected.routePolyline)}
 			{@const direct = selected.polarId && /^\d+$/.test(selected.polarId)}
 			{@const day = selected.localStart?.slice(0, 10).split('-').reverse().join('.')}
 			<article>
-				{#if route}<Route {route} detail />{/if}
-				<div>
-					<h2>{selected.name || sportLabel(selected.sport) || 'Training session'}</h2>
+				<header>
+					<h1>{selected.name || sportLabel(selected.sport) || 'Training session'}</h1>
+					{#if selected.sport && selected.name}{sportLabel(selected.sport)} ·
+					{/if}
 					{@render activityTime(selected.startedAt, selected.localStart, true)}
 					{#if selected.city}
 						· {selected.city}{/if}
-					<dl>
-						{#if selected.sport && selected.name}<dt>Sport</dt>
-							<dd>{sportLabel(selected.sport)}</dd>{/if}
-						{#if selected.distanceMeters !== null}<dt>Distance</dt>
-							<dd>{kilometers.format(selected.distanceMeters / 1000)} km</dd>{/if}
-						{#if selected.durationSeconds !== null}<dt>Duration</dt>
-							<dd>{duration(selected.durationSeconds)}</dd>{/if}
-					</dl>
-					<nav aria-label="Activity sources">
-						{#if selected.stravaId}<a
-								href={`https://www.strava.com/activities/${selected.stravaId}`}
-								target="_blank"
-								rel="noreferrer"
-							>
-								Strava <ExternalLink />
-							</a>{/if}
-						{#if selected.polarRecordId}<a
-								href={direct
-									? `https://flow.polar.com/training/analysis/${selected.polarId}`
-									: day
-										? `https://flow.polar.com/training/day/${day}`
-										: 'https://flow.polar.com/diary'}
-								target="_blank"
-								rel="noreferrer"
-							>
-								Polar Flow{direct ? '' : ' diary'}
-								<ExternalLink />
-							</a>{/if}
-						{#if selected.polarRecordId && selected.polarId}
-							{#key selected.polarRecordId}
-								<StravaUpload
-									recordId={selected.polarRecordId}
-									paired={!!selected.stravaId}
-									suggestedSport={selected.suggestedSport}
-								/>
-							{/key}
-						{/if}
-					</nav>
-					{#if route}{@render credit()}{/if}
-				</div>
+					{#if selected.distanceMeters !== null || selected.durationSeconds !== null}
+						<dl>
+							{#if selected.distanceMeters !== null}
+								<div>
+									<dt>Distance</dt>
+									<dd>
+										{kilometers.format(selected.distanceMeters / 1000)}<small>&nbsp;km</small>
+									</dd>
+								</div>
+							{/if}
+							{#if selected.durationSeconds !== null}
+								<div>
+									<dt>Duration</dt>
+									<dd>{duration(selected.durationSeconds, true)}</dd>
+								</div>
+							{/if}
+							{#if avg}
+								<div>
+									<dt>{avg.label}</dt>
+									<dd>{avg.value}<small>{avg.unit}</small></dd>
+								</div>
+							{/if}
+						</dl>
+					{/if}
+				</header>
+				{#if route}
+					<figure><Route {route} detail />{@render credit()}</figure>
+				{/if}
+				<nav aria-label="Activity sources">
+					{#if selected.stravaId}<a
+							href={`https://www.strava.com/activities/${selected.stravaId}`}
+							target="_blank"
+							rel="noreferrer"
+						>
+							Strava <ExternalLink />
+						</a>{/if}
+					{#if selected.polarRecordId}<a
+							href={direct
+								? `https://flow.polar.com/training/analysis/${selected.polarId}`
+								: day
+									? `https://flow.polar.com/training/day/${day}`
+									: 'https://flow.polar.com/diary'}
+							target="_blank"
+							rel="noreferrer"
+						>
+							Polar Flow{direct ? '' : ' diary'}
+							<ExternalLink />
+						</a>{/if}
+					{#if selected.polarRecordId && selected.polarId}
+						{#key selected.polarRecordId}
+							<StravaUpload
+								recordId={selected.polarRecordId}
+								paired={!!selected.stravaId}
+								suggestedSport={selected.suggestedSport}
+							/>
+						{/key}
+					{/if}
+				</nav>
 			</article>
 		{:else if !pending && !failed}<p>Activity unavailable.</p>{/if}
 	{:else if activities.length}
@@ -308,33 +357,35 @@
 		gap: 1.5rem;
 	}
 
-	.back,
 	nav a {
 		display: inline-flex;
 		align-items: center;
-		gap: 0.4rem;
+		gap: 0.125rem;
 		font:
-			bold 1rem 'Courier New',
+			bold 0.8125rem 'Courier New',
 			monospace;
 		padding: 0.6rem 0;
 		border-bottom: 2px solid;
 	}
 	article {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 2rem;
-		align-items: center;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		color: var(--blue);
 		font:
-			1rem 'Courier New',
+			0.875rem/1.3 'Courier New',
 			monospace;
-		max-width: 56rem;
-		margin: 2rem auto 6rem;
+		max-width: 29rem;
+		margin: 1.125rem auto 6rem;
 		overflow-wrap: anywhere;
 	}
-	article > div {
-		flex: 1 1 19rem;
-		min-width: 0;
+	figure {
+		margin: 0.625rem auto 0;
+		width: min(100%, 25rem);
+	}
+	figure .credit {
+		font-size: 0.625rem;
+		margin: 0.625rem auto 0;
+		opacity: 0.75;
 	}
 	.credit {
 		display: block;
@@ -345,35 +396,68 @@
 		color: var(--blue);
 		margin-block: 0.5rem;
 	}
-	h2 {
-		font-size: 2rem;
-		margin: 0 0 0.5rem;
+	header {
+		container-type: inline-size;
+	}
+	h1 {
+		font-size: clamp(1.625rem, 10.5cqi, 2.125rem);
+		line-height: 1.2;
+		margin: 0 0 0.375rem;
 	}
 	dl {
-		display: grid;
-		grid-template-columns: auto 1fr;
-		row-gap: 0.8rem;
-		padding: 1.4rem 0;
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		gap: 0.75rem 0.5rem;
+		margin: 1.375rem 0 0;
+		padding: 1rem 0;
 		border-block: 1px solid;
-	}
-	dl:empty {
-		display: none;
+		font-size: 0.75rem;
 	}
 	dd {
-		text-align: right;
+		margin: 0;
+		font-size: clamp(1rem, 7cqi, 1.4375rem);
 		font-weight: bold;
+	}
+	dd small {
+		font-size: 0.8125rem;
 	}
 	nav {
 		display: flex;
 		align-items: center;
+		justify-content: space-between;
 		gap: clamp(0.5rem, 2vw, 1rem);
 		flex-wrap: wrap;
-		margin-top: 1rem;
+		padding-top: 0.75rem;
 	}
-	@media (max-width: 26rem) {
-		nav a {
-			font-size: 0.8125rem;
-			gap: 0.125rem;
+	@media (min-width: 22rem) {
+		nav :global(.trigger) {
+			padding-inline: 1rem;
+		}
+	}
+	figure + nav {
+		margin-top: 1.375rem;
+		border-top: 1px solid;
+	}
+	@media (min-width: 48rem) {
+		article:has(figure) {
+			max-width: 56rem;
+			grid-template-columns: minmax(0, 25rem) minmax(21rem, 1fr);
+			column-gap: 2rem;
+		}
+		figure {
+			grid-area: 1 / 1 / 3 / 2;
+			align-self: center;
+		}
+		header {
+			align-self: end;
+		}
+		nav {
+			align-self: start;
+		}
+		figure + nav {
+			margin-top: 0;
+			border: none;
 		}
 	}
 	.summary {
