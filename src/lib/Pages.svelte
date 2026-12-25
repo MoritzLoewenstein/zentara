@@ -187,9 +187,11 @@
 					background-color: var(--blue);
 				}
 
-				&:hover ~ button {
-					transform: translateX(0) !important;
-					transition-delay: 0s;
+				@media (hover: hover) {
+					&:hover ~ button {
+						transform: translateX(0) !important;
+						transition-delay: 0s;
+					}
 				}
 			}
 		}

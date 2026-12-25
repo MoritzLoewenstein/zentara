@@ -61,14 +61,16 @@
 		grid-area: btn-edit;
 	}
 
-	a:hover {
-		text-decoration: none;
-	}
-	a:hover .name {
-		text-decoration: underline;
-	}
-	a:hover .url {
-		text-decoration: none !important;
+	@media (hover: hover) {
+		a:hover {
+			text-decoration: none;
+		}
+		a:hover .name {
+			text-decoration: underline;
+		}
+		a:hover .url {
+			text-decoration: none !important;
+		}
 	}
 
 	img {

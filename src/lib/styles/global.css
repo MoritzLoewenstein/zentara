@@ -99,10 +99,12 @@ a.bntn-secondary {
 	color: var(--blue);
 }
 
-button.btn-secondary:hover,
-a.btn-secondary:hover {
-	background-color: var(--blue);
-	color: var(--offwhite);
+@media (hover: hover) {
+	button.btn-secondary:hover,
+	a.btn-secondary:hover {
+		background-color: var(--blue);
+		color: var(--offwhite);
+	}
 }
 
 button.btn-danger,
@@ -130,18 +132,20 @@ a.btn-icon {
 	line-height: 0;
 }
 
-button:hover,
-a.btn:hover {
-	background-color: transparent;
-	color: var(--blue);
-}
-
 a {
 	text-decoration: none;
 }
 
-a:hover {
-	text-decoration: underline;
+@media (hover: hover) {
+	button:hover,
+	a.btn:hover {
+		background-color: transparent;
+		color: var(--blue);
+	}
+
+	a:hover {
+		text-decoration: underline;
+	}
 }
 
 table {

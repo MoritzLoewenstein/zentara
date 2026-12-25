@@ -108,13 +108,19 @@
 		transition: var(--color-transition);
 	}
 
-	div button:hover,
-	div button.active,
-	div a:hover {
+	div button.active {
 		color: var(--offwhite);
 		background-color: var(--blue);
-		border: 1px solid var(--blue);
-		background-color: none !important;
+		border-color: var(--blue);
+	}
+
+	@media (hover: hover) {
+		div button:hover,
+		div a:hover {
+			color: var(--offwhite);
+			background-color: var(--blue);
+			border-color: var(--blue);
+		}
 	}
 
 	div button.hidden {

@@ -403,8 +403,10 @@
 		color: var(--blue);
 	}
 
-	.delete-confirmation .btn-danger:hover {
-		border-color: var(--blue);
+	@media (hover: hover) {
+		.delete-confirmation .btn-danger:hover {
+			border-color: var(--blue);
+		}
 	}
 
 	h3,
@@ -513,8 +515,10 @@
 		height: 1em;
 	}
 
-	a.btn:hover {
-		background: var(--blue);
-		color: var(--offwhite);
+	@media (hover: hover) {
+		a.btn:hover {
+			background: var(--blue);
+			color: var(--offwhite);
+		}
 	}
 </style>

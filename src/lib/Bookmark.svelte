@@ -30,10 +30,6 @@
 		line-height: 22px;
 	}
 
-	a:hover {
-		text-decoration: underline;
-	}
-
 	.bookmark-edit {
 		display: flex;
 		flex-direction: row;

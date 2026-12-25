@@ -211,8 +211,10 @@
 		margin-inline-end: -1px;
 	}
 
-	.tabs button[aria-selected='false']:hover {
-		background: var(--offwhite);
+	@media (hover: hover) {
+		.tabs button[aria-selected='false']:hover {
+			background: var(--offwhite);
+		}
 	}
 
 	.tabs button[aria-selected='true'] {
