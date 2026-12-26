@@ -12,6 +12,7 @@ import { GET, POST } from '../src/routes/api/webhook/strava/+server';
 import {
 	ACTIVITY_SYNC_JOB,
 	POLAR_ROUTES_JOB,
+	POLAR_POLL_MS,
 	STRAVA_ACTIVITY_JOB,
 	activityBatch,
 	deleteActivityHistory,
@@ -601,6 +602,93 @@ it('polls each connected Polar account once for seven local days across the cloc
 	expect(await getActivities('email')).toHaveLength(1);
 	expect(fetchSessions.mock.calls.filter(([url]) => url.searchParams.has('features'))).toHaveLength(
 		2
+	);
+});
+
+it('repairs legacy Polar imports, retries missing sessions across midnight and counts only verified routes', async () => {
+	const userId = 'legacy-routes';
+	await prisma.user.create({
+		data: {
+			id: userId,
+			email: 'legacy@example.test',
+			password: 'test',
+			oauthConnections: {
+				create: {
+					provider: 'polarflow',
+					externalAccountId: userId,
+					accessToken: 'legacy',
+					refreshToken: 'refresh',
+					expiresAt: new Date(Date.now() + 3600000)
+				}
+			}
+		}
+	});
+	const records = [
+		{ externalId: 'utc', value: { startedAt: '2020-01-01T23:15:00.000Z' } },
+		{
+			externalId: 'date',
+			value: { polarDate: '2020-01-01', startedAt: '2019-12-31T23:10:00.000Z' }
+		},
+		{ externalId: 'missed', value: { localStart: '2020-01-01T11:00:00', routePolyline: null } },
+		{ externalId: 'indoor', value: { localStart: '2020-01-01T12:00:00' } },
+		{ externalId: 'cached', value: { localStart: '2018-01-01T12:00:00', routePolyline: 'cached' } }
+	];
+	await prisma.userRecord.createMany({
+		data: records.map((r) => ({ ...r, userId, recordType: 'polar.activity.v1' }))
+	});
+	const days: string[] = [];
+	const session = (id: string, startTime: string) => ({
+		identifier: { id },
+		startTime,
+		exercises: [
+			{
+				routes: {
+					route: {
+						wayPoints: [
+							{ latitude: 52, longitude: 13 },
+							{ latitude: 52.001, longitude: 13.002 }
+						]
+					}
+				}
+			}
+		]
+	});
+	vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+		if (
+			!url.searchParams.has('features') ||
+			new Headers(init.headers).get('authorization') !== 'Bearer legacy'
+		)
+			return Response.json({ trainingSessions: [] });
+		const day = url.searchParams.get('from')!.slice(0, 10);
+		days.push(day);
+		return Response.json({
+			trainingSessions:
+				day === '2020-01-02'
+					? [session('utc', '2020-01-02T00:15:00')]
+					: [
+							session('date', '2020-01-01T00:10:00'),
+							session('missed', '2020-01-01T11:00:00'),
+							{ identifier: { id: 'indoor' } }
+						]
+		});
+	});
+	const poll = async () => {
+		await pollPolarActivities();
+		queue.start(handlers, recordSyncOutcome);
+		await vi.waitFor(async () => expect(await prisma.queueJob.count()).toBe(0), { timeout: 3000 });
+		return (await getActivityStatus(userId)).polarflow.routes;
+	};
+	expect(await poll()).toMatchObject({ checked: 4, mapped: 3, retrying: 1 });
+	expect(days).toEqual(['2020-01-01']);
+	vi.setSystemTime(Date.now() + POLAR_POLL_MS);
+	expect(await poll()).toMatchObject({ checked: 5, mapped: 4, retrying: 0 });
+	expect(days).toEqual(['2020-01-01', '2020-01-02']);
+	expect(await getActivities(userId)).toContainEqual(
+		expect.objectContaining({
+			polarId: 'utc',
+			localStart: '2020-01-02T00:15:00',
+			routePolyline: expect.any(String)
+		})
 	);
 });
 

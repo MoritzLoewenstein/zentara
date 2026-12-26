@@ -8,7 +8,7 @@ import strava from './strava';
 import { sports, type Sport } from '../shared/upload';
 import { notifyActivityChange } from './activity_changes';
 import userRecord from './user_record';
-import type { Prisma } from '../../../generated/prisma/client';
+import { Prisma } from '../../../generated/prisma/client';
 import type { JsonValue } from '@prisma/client/runtime/client';
 
 export const ACTIVITY_SYNC_JOB = 'activity-history';
@@ -430,34 +430,73 @@ export async function importStravaActivity(payload: JsonValue, jobId: string): P
 
 const polarRoutesPayload = payloadSchema.pick({ userId: true, connection: true });
 
+// Old imports stored a local date or just a UTC timestamp. For UTC-only sessions
+// try the adjacent dates on subsequent misses, matching only by Polar session ID.
+export function polarRouteRows(userId: string) {
+	return Prisma.sql`SELECT id, external_id AS externalId,
+		coalesce(date(substr(json_extract(value, '$.localStart'), 1, 10)),
+			date(json_extract(value, '$.polarDate')),
+			date(json_extract(value, '$.startedAt'),
+				CASE coalesce(json_extract(value, '$.routeMisses'), 0) % 3
+				WHEN 1 THEN '+1 day' WHEN 2 THEN '-1 day' ELSE '0 days' END)) AS day,
+		coalesce(json_extract(value, '$.routeMisses'), 0) AS misses,
+		json_extract(value, '$.routeRetryAt') AS retryAt,
+		coalesce(length(json_extract(value, '$.routePolyline')), 0) > 0 AS mapped,
+		coalesce(json_extract(value, '$.routeChecked'), 0) AS checked
+		FROM UserRecord WHERE user_id = ${userId} AND record_type = ${polarflow.recordType}`;
+}
+
 export async function importPolarRoutes(payload: JsonValue, jobId: string) {
 	const { userId, connection } = polarRoutesPayload.parse(payload);
-	// Missing means unchecked; JSON null means Polar returned no usable GPS track.
-	// Limit work per poll, grouping sessions by Polar's local calendar day.
-	const rows = await prisma.$queryRaw<{ id: string; externalId: string; day: string }[]>`
+	// Legacy nulls were also written for missing sessions. Only trust an explicit check.
+	const rows = await prisma.$queryRaw<
+		{ id: string; externalId: string; day: string; misses: bigint }[]
+	>`
 		WITH pending AS (
-			SELECT id, external_id AS externalId, substr(json_extract(value, '$.localStart'), 1, 10) AS day
-			FROM UserRecord WHERE user_id = ${userId} AND record_type = ${polarflow.recordType}
-			AND external_id IS NOT NULL AND json_type(value, '$.routePolyline') IS NULL
-			AND json_type(value, '$.localStart') = 'text'
+			SELECT * FROM (${polarRouteRows(userId)}) WHERE NOT mapped AND NOT checked
+			AND externalId IS NOT NULL AND day IS NOT NULL
+			AND (retryAt IS NULL OR retryAt <= ${new Date().toISOString()})
 		)
-		SELECT * FROM pending WHERE day IN (SELECT DISTINCT day FROM pending ORDER BY day DESC LIMIT 5)
-		ORDER BY day DESC`;
+		SELECT * FROM pending WHERE day IN (
+			SELECT day FROM pending GROUP BY day ORDER BY min(retryAt), day DESC LIMIT 5
+		) ORDER BY retryAt, day DESC`;
 	for (const [day, sessions] of Map.groupBy(rows, (row) => row.day)) {
 		if ((await connectionKey(prisma, userId, 'polarflow')) !== connection) return;
-		const previews = await polarflow.routePreviews(userId, day);
+		let failure: unknown;
+		const previews = await polarflow.routePreviews(userId, day).catch((error) => {
+			failure = error;
+			return null;
+		});
 		const written = await withActivityJob(jobId, userId, 'polarflow', connection, async (tx) => {
 			let count = 0;
-			for (const { id, externalId } of sessions) {
-				const line = previews.get(externalId) ?? null;
-				await tx.$executeRaw`UPDATE UserRecord SET value = json_set(value, '$.routePolyline', ${line}),
+			for (const { id, externalId, misses } of sessions) {
+				const preview = previews?.get(externalId);
+				const start = localStart.parse(preview?.startTime);
+				const attempts = Number(misses) + (previews ? 1 : 0);
+				// Space out repeated misses so unavailable sessions cannot block older days.
+				const patch = preview
+					? {
+							routePolyline: preview.line,
+							routeChecked: true,
+							routeRetryAt: null,
+							routeMisses: null,
+							...(start && { localStart: start })
+						}
+					: {
+							routeMisses: attempts,
+							routeRetryAt: new Date(
+								Date.now() + (attempts < 3 ? POLAR_POLL_MS : 86_400_000)
+							).toISOString()
+						};
+				await tx.$executeRaw`UPDATE UserRecord SET value = json_patch(value, ${JSON.stringify(patch)}),
 					updated_at = ${new Date()} WHERE id = ${id} AND user_id = ${userId}`;
-				if (line) count++;
+				if (preview?.line || start) count++;
 			}
 			return count;
 		});
 		if (written === null) return;
-		if (written) notifyActivityChange(userId, 'activities');
+		notifyActivityChange(userId, written ? 'activities' : 'status');
+		if (failure) throw failure;
 	}
 }
 

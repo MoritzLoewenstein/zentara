@@ -2,8 +2,10 @@ import { z } from 'zod';
 import { ACTIVITY_RECORD_TYPE } from '../shared/types';
 import {
 	ACTIVITY_SYNC_JOB,
+	POLAR_ROUTES_JOB,
 	STRAVA_ACTIVITY_JOB,
 	connectionKey,
+	polarRouteRows,
 	nextPolarPoll
 } from './activity_sync';
 import { prisma } from './db';
@@ -46,14 +48,19 @@ export function notifySyncChange(job: QueueJob) {
 }
 
 export const recordSyncOutcome: OnFinished = async (tx, job, outcome) => {
-	if (job.type !== ACTIVITY_SYNC_JOB && job.type !== STRAVA_ACTIVITY_JOB) return;
+	if (![ACTIVITY_SYNC_JOB, STRAVA_ACTIVITY_JOB, POLAR_ROUTES_JOB].includes(job.type)) return;
 	const payload = identity.safeParse(job.payload).data;
 	if (!payload) return;
 	const { userId, connection } = payload;
-	const provider = job.type === STRAVA_ACTIVITY_JOB ? 'strava' : payload.provider;
+	const routes = job.type === POLAR_ROUTES_JOB;
+	const provider = routes
+		? 'polarflow'
+		: job.type === STRAVA_ACTIVITY_JOB
+			? 'strava'
+			: payload.provider;
 	if (!provider || (await connectionKey(tx, userId, provider)) !== connection) return;
 	// A successful poll or webhook must not hide a failed history import.
-	const kind = job.key === connection ? 'history' : 'automatic';
+	const kind = routes ? 'routes' : job.key === connection ? 'history' : 'automatic';
 	const key = `${provider}.sync.${kind}`;
 	const lastSuccess =
 		outcome === 'failed' && (await readOutcome(tx, userId, key, connection))?.lastSuccess;
@@ -77,13 +84,18 @@ export async function getActivityStatus(userId: string) {
 			const count = await tx.userRecord.count({
 				where: { userId, recordType: ACTIVITY_RECORD_TYPE[provider] }
 			});
-			async function sync(kind: 'history' | 'automatic') {
+			async function sync(kind: 'history' | 'automatic' | 'routes') {
 				if (!connection) return { pending: null, retryAt: null, last: null, progress: null };
-				const history = kind === 'history';
+				const automatic = kind === 'automatic';
 				const job = await tx.queueJob.findFirst({
 					where: {
-						type: history || provider === 'polarflow' ? ACTIVITY_SYNC_JOB : STRAVA_ACTIVITY_JOB,
-						key: history ? connection : { startsWith: `${connection}:` }
+						type:
+							kind === 'routes'
+								? POLAR_ROUTES_JOB
+								: automatic && provider === 'strava'
+									? STRAVA_ACTIVITY_JOB
+									: ACTIVITY_SYNC_JOB,
+						key: automatic ? { startsWith: `${connection}:` } : connection
 					},
 					orderBy: { availableAt: 'asc' },
 					select: { id: true, availableAt: true }
@@ -104,7 +116,33 @@ export async function getActivityStatus(userId: string) {
 			const lastSuccess =
 				updated && (!imported || updated > imported) ? updated : (imported ?? null);
 			const nextUpdate = provider === 'polarflow' && connection ? nextPolarPoll : null;
-			return { connected: !!connection, count, history, automatic, lastSuccess, nextUpdate };
+			let routes = null;
+			if (provider === 'polarflow' && connection && count) {
+				const [stats] = await tx.$queryRaw<
+					{ checked: bigint; mapped: bigint; retrying: bigint; unavailable: bigint }[]
+				>`
+					SELECT count(*) FILTER (WHERE mapped OR checked) AS checked,
+						count(*) FILTER (WHERE mapped) AS mapped,
+						count(*) FILTER (WHERE retryAt IS NOT NULL AND NOT mapped AND NOT checked) AS retrying,
+						count(*) FILTER (WHERE (day IS NULL OR externalId IS NULL) AND NOT mapped AND NOT checked) AS unavailable
+					FROM (${polarRouteRows(userId)})`;
+				routes = {
+					...(await sync('routes')),
+					checked: Number(stats.checked),
+					mapped: Number(stats.mapped),
+					retrying: Number(stats.retrying),
+					unavailable: Number(stats.unavailable)
+				};
+			}
+			return {
+				connected: !!connection,
+				count,
+				history,
+				automatic,
+				routes,
+				lastSuccess,
+				nextUpdate
+			};
 		}
 		return { strava: await status('strava'), polarflow: await status('polarflow') };
 	});

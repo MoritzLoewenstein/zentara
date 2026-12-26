@@ -241,7 +241,11 @@ class PolarFlow {
 		params.append('features', 'routes');
 		if (samples) params.append('features', 'samples');
 		const [ok, data] = await this.#fetch<{
-			trainingSessions?: { identifier: { id: string }; exercises?: unknown[] }[];
+			trainingSessions?: {
+				identifier: { id: string };
+				startTime?: string;
+				exercises?: unknown[];
+			}[];
 		}>(token, '/training-sessions/list?' + params);
 		if (!ok) throw new Error('Polar Flow track request failed');
 		return data?.trainingSessions ?? [];
@@ -249,8 +253,10 @@ class PolarFlow {
 
 	async routePreviews(userId: string, day: string) {
 		const sessions = await this.#sessionsWithRoutes(userId, day, false);
-		const previews = new Map<string, string>();
-		for (const { identifier, exercises } of sessions) {
+		const previews = new Map<string, { line: string | null; startTime?: string }>();
+		for (const { identifier, startTime, exercises } of sessions) {
+			// A returned session without GPS is different from a missing session.
+			previews.set(identifier.id, { line: null, startTime });
 			// Avoid drawing artificial links between separate multisport legs.
 			if (exercises?.length !== 1) continue;
 			const points = previewTrack.safeParse(exercises[0]).data?.routes.route.wayPoints;
@@ -262,7 +268,7 @@ class PolarFlow {
 				y: latitude * 111_320
 			}));
 			const line = simplify(projected, 5).map(({ x, y }) => [y / 111_320, x / longitudeScale]);
-			previews.set(identifier.id, polyline.encode(line));
+			previews.set(identifier.id, { line: polyline.encode(line), startTime });
 		}
 		return previews;
 	}

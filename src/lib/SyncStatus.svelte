@@ -15,7 +15,7 @@
 		status: Awaited<ReturnType<typeof getActivityStatus>>[OAuthProvider];
 	} = $props();
 
-	const { history, automatic, lastSuccess } = $derived(status);
+	const { history, automatic, routes, lastSuccess } = $derived(status);
 	const date = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeStyle: 'short' });
 </script>
 
@@ -71,8 +71,37 @@
 				{/if}
 			{/if}
 		{/each}
+		{#if routes}
+			<tr>
+				<th scope="row">GPS routes</th>
+				<td>
+					{#if routes.checked === status.count}
+						<span class="indicator success">complete</span>
+					{:else if routes.pending}
+						<span class="indicator running">
+							{routes.pending === 'running' ? 'checking' : 'queued'}<ProgressDots />
+						</span>
+					{:else if routes.last?.outcome === 'failed'}
+						<span class="indicator failed">last check failed</span>
+					{:else if routes.retrying || routes.unavailable}
+						<span class="indicator retry">incomplete</span>
+					{:else}
+						<span class="indicator">pending</span>
+					{/if}
+					<progress
+						aria-label="Polar activities checked for GPS routes"
+						value={routes.checked}
+						max={status.count}
+					></progress>
+					<div>{routes.checked} / {status.count} checked</div>
+					<div>{routes.mapped} with GPS</div>
+					{#if routes.retrying}<div>{routes.retrying} awaiting retry</div>{/if}
+					{#if routes.unavailable}<div>{routes.unavailable} missing date or ID</div>{/if}
+				</td>
+			</tr>
+		{/if}
 		<tr>
-			<th scope="row">last successful sync</th><td>
+			<th scope="row">last successful {provider === 'polarflow' ? 'activity sync' : 'sync'}</th><td>
 				{#if lastSuccess}
 					<time datetime={lastSuccess}>{date.format(new Date(lastSuccess))}</time>
 				{:else}
@@ -132,6 +161,13 @@
 	}
 	time {
 		display: inline-block;
+	}
+	progress {
+		display: block;
+		width: 100%;
+		height: 0.625rem;
+		margin: 0.25rem 0;
+		accent-color: var(--blue);
 	}
 	tbody tr {
 		border-bottom: none;
